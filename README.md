@@ -32,6 +32,33 @@
 
 仓库已预构建单文件 UI 资源（`ui/dist/workspace.html` 与 `ui/dist/auxpane.html`），日常安装**无需 Node.js**，仅需 **Python 3.10+**。
 
+### 方式一：直接发给 Antigravity Agent 一键安装（推荐）
+
+复制下面这段提示词，直接粘贴发给你的 Antigravity Agent 即可自动完成克隆、安装与自检：
+
+```text
+请帮我安装 Antigravity 插件 agy-board（仓库地址：https://github.com/BiMenta/agy-board.git）：
+1. 检查本机是否有 Python 3.10+；
+2. 将仓库克隆到 ~/src/agy-board（若目录已存在则执行 git pull 更新到最新）；
+3. 进入仓库运行 chmod +x scripts/install.sh scripts/uninstall.sh && ./scripts/install.sh，将插件部署到 ~/.gemini/config/plugins/agy-board；
+4. 确认 --doctor 自检输出中 "ok": true，并把同步到的 Antigravity 项目数量与打开方式（左侧栏「项目管理」/ 右侧「概览 → 插件 → 项目甘特图」）告诉我；如果当前窗口未立即出现入口，提醒我在设置 → MCP Servers 刷新 agy-board_board。
+```
+
+<details>
+<summary>English Agent Prompt (Click to expand)</summary>
+
+```text
+Please install the Antigravity plugin `agy-board` from https://github.com/BiMenta/agy-board.git:
+1. Verify Python 3.10+ is available.
+2. Clone the repo into `~/src/agy-board` (or run `git pull` if it already exists).
+3. Run `chmod +x scripts/install.sh scripts/uninstall.sh && ./scripts/install.sh` to install into `~/.gemini/config/plugins/agy-board`.
+4. Confirm `--doctor` outputs `"ok": true`, report how many Antigravity projects were synced, and remind me to refresh `agy-board_board` in Settings -> MCP Servers if the sidebar/aux-pane entry does not appear immediately.
+```
+
+</details>
+
+### 方式二：终端手动安装
+
 ```bash
 git clone https://github.com/BiMenta/agy-board.git
 cd agy-board

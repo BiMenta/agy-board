@@ -1,7 +1,9 @@
+export const ALL_PROJECTS_ID = "__all__";
+
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
 export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
 export type ViewMode = "gantt" | "board" | "list";
-export type TabScope = "tasks" | "backlog";
+export type TabScope = "tasks" | "backlog" | "sessions";
 
 export interface LabelItem {
   name: string;
@@ -28,11 +30,19 @@ export interface Project {
   key: string;
   description: string;
   workspace_path: string;
+  workspace_paths: string[];
   workspace_name: string;
+  exists_on_disk: boolean;
+  agy_project_id: string;
+  source: "antigravity" | "manual";
   color: string;
   next_task_number: number;
   created_at: string;
   updated_at: string;
+  conversation_count: number;
+  running_count: number;
+  last_active_at: string;
+  is_active_agy: boolean;
   stats: ProjectStats;
   matches_workspace?: boolean;
 }
@@ -40,6 +50,9 @@ export interface Project {
 export interface Task {
   id: string;
   project_id: string;
+  project_name?: string;
+  project_key?: string;
+  project_color?: string;
   number: number;
   task_key: string;
   title: string;
@@ -53,9 +66,50 @@ export interface Task {
   subtasks: SubtaskItem[];
   blocked_by: string[];
   linked_files: string[];
+  linked_conversation_id: string;
   position: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface ConversationItem {
+  conversation_id: string;
+  title: string;
+  step_count: number;
+  last_modified_time: string;
+  date: string;
+  status: "running" | "idle";
+  project_id: string;
+  project_name: string;
+  project_color: string;
+  linked_task_id: string;
+  linked_task_key: string;
+}
+
+export interface ScannedTodo {
+  title: string;
+  done: boolean;
+  start_date: string | null;
+  due_date: string | null;
+  source_file: string;
+  relative_file: string;
+  line_no: number;
+  already_imported: boolean;
+}
+
+export interface GitRepoInfo {
+  repo_path: string;
+  branch: string;
+  dirty_count: number;
+  recent_commits: { hash: string; date: string; subject: string }[];
+}
+
+export interface WorkspaceScanResult {
+  project_id: string;
+  project_name: string;
+  folders: { path: string; name: string; exists: boolean }[];
+  todos: ScannedTodo[];
+  git_repos: GitRepoInfo[];
 }
 
 export interface Preferences {
@@ -69,16 +123,21 @@ export interface Preferences {
 
 export interface Snapshot {
   projects: Project[];
+  total_stats: ProjectStats;
   active_project_id: string;
+  active_agy_project_id: string;
   requested_workspace_path?: string;
   requested_view?: string;
   tasks: Task[];
+  conversations: ConversationItem[];
   label_palette: LabelItem[];
   preferences: Preferences;
   today: string;
   data_dir?: string;
   saved_task?: Task;
   saved_project?: Project;
+  sync_result?: { discovered: number; added: number; updated: number };
+  import_result?: { imported: number; skipped: number };
 }
 
 export const BOARD_STATUSES: TaskStatus[] = ["todo", "in_progress", "in_review", "done"];

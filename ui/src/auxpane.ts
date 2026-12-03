@@ -2,10 +2,10 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
-import { openProjectModal } from "./modals.js";
+import { openProjectModal, openWorkspaceScanModal } from "./modals.js";
 import { KANEO_BASE_CSS } from "./styles.js";
-import type { Project, Snapshot, Task, TaskStatus, ViewMode } from "./types.js";
-import { ALL_STATUSES, STATUS_META } from "./types.js";
+import type { ConversationItem, Project, Snapshot, Task, TaskStatus, WorkspaceScanResult } from "./types.js";
+import { ALL_PROJECTS_ID, ALL_STATUSES, STATUS_META } from "./types.js";
 import {
   addDays,
   applyThemeFromContext,
@@ -23,18 +23,24 @@ styleEl.textContent = KANEO_BASE_CSS;
 document.head.append(styleEl);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "项目甘特图 · Kaneo", version: "1.0.0" }, {});
+const app = new App({ name: "项目甘特图 · Kaneo", version: "1.1.0" }, {});
+
+type AuxTab = "gantt" | "list" | "sessions";
 
 let snap: Snapshot | null = null;
-let viewMode: ViewMode = "gantt";
+let auxTab: AuxTab = "gantt";
 let barStyle: "kaneo" | "status" = "kaneo";
 let showRail = true;
 let windowStart = "";
 let didInitialScroll = false;
 let openDrawerTaskId: string | null = null;
 
+function isAllProjects(): boolean {
+  return snap?.active_project_id === ALL_PROJECTS_ID;
+}
+
 function activeProject(): Project | null {
-  if (!snap) return null;
+  if (!snap || isAllProjects()) return null;
   return snap.projects.find((p) => p.id === snap!.active_project_id) || snap.projects[0] || null;
 }
 
@@ -55,15 +61,18 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
   if (next.preferences?.bar_style === "status" || next.preferences?.bar_style === "kaneo") {
     barStyle = next.preferences.bar_style;
   }
-  if (next.requested_view === "gantt" || next.requested_view === "list" || next.requested_view === "board") {
-    viewMode = next.requested_view;
+  if (next.requested_view === "gantt" || next.requested_view === "list" || next.requested_view === "sessions") {
+    auxTab = next.requested_view;
   }
   renderAll();
 }
 
-async function refresh(projectId?: string): Promise<void> {
+async function refresh(projectId?: string, preferActiveAgy = false): Promise<void> {
   try {
-    const data = await callAppTool<Snapshot>("kaneo_app_bootstrap", projectId ? { project_id: projectId } : {});
+    const args: Record<string, unknown> = {};
+    if (projectId) args.project_id = projectId;
+    if (preferActiveAgy) args.prefer_active_agy = true;
+    const data = await callAppTool<Snapshot>("kaneo_app_bootstrap", args);
     if (data) applySnapshot(data, true);
   } catch {
     // ignore transient errors
@@ -72,7 +81,8 @@ async function refresh(projectId?: string): Promise<void> {
 
 async function sendTaskToChat(task: Task): Promise<void> {
   const caps = (app.getHostCapabilities?.() || {}) as Record<string, unknown>;
-  const prompt = buildAgentPrompt(task, activeProject());
+  const taskProj = snap?.projects.find((p) => p.id === task.project_id) || activeProject();
+  const prompt = buildAgentPrompt(task, taskProj);
   if (caps.message) {
     try {
       await app.sendMessage({ role: "user", content: [{ type: "text", text: prompt }] });
@@ -89,7 +99,8 @@ async function sendTaskToChat(task: Task): Promise<void> {
 
 async function attachTaskContext(task: Task): Promise<void> {
   const caps = (app.getHostCapabilities?.() || {}) as Record<string, unknown>;
-  const prompt = buildAgentPrompt(task, activeProject());
+  const taskProj = snap?.projects.find((p) => p.id === task.project_id) || activeProject();
+  const prompt = buildAgentPrompt(task, taskProj);
   if (caps.updateModelContext) {
     try {
       await app.updateModelContext({ content: [{ type: "text", text: prompt }] });
@@ -107,18 +118,23 @@ function openDrawerFor(taskId: string): void {
   if (!snap) return;
   const task = snap.tasks.find((t) => t.id === taskId);
   if (!task) return;
+  const taskProj = snap.projects.find((p) => p.id === task.project_id) || activeProject();
   openDrawerTaskId = taskId;
   openTaskDrawer(document.body, {
     app,
     task,
-    project: activeProject(),
-    allTasks: snap.tasks,
+    project: taskProj,
+    allTasks: snap.tasks.filter((t) => t.project_id === task.project_id),
     labelPalette: snap.label_palette,
     onClose: () => {
       openDrawerTaskId = null;
     },
     onSave: async (tid, patch) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", { task_id: tid, ...patch });
+      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        task_id: tid,
+        return_project_id: snap?.active_project_id,
+        ...patch,
+      });
       if (next) applySnapshot(next, true);
     },
     onDelete: async (tid) => {
@@ -134,6 +150,80 @@ function openDrawerFor(taskId: string): void {
   });
 }
 
+function openScanForActive(): void {
+  const proj = activeProject();
+  if (!proj) return;
+  openWorkspaceScanModal(document.body, {
+    project: proj,
+    onScan: async () => {
+      return await callAppTool<WorkspaceScanResult>("kaneo_app_scan_workspace", { project_id: proj.id });
+    },
+    onImport: async (items, scheduleUnscheduled) => {
+      const next = await callAppTool<Snapshot>("kaneo_app_import_todos", {
+        project_id: proj.id,
+        items,
+        schedule_unscheduled: scheduleUnscheduled,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        showToast(`已导入 ${next.import_result?.imported ?? items.length} 条待办`);
+      }
+    },
+  });
+}
+
+function renderCompactSessions(container: HTMLElement): void {
+  if (!snap) return;
+  const convs: ConversationItem[] = snap.conversations || [];
+  if (!convs.length) {
+    container.innerHTML = `<div class="empty-state"><h3>暂无关联会话</h3><p>该项目近期暂无 Antigravity 会话记录。</p></div>`;
+    return;
+  }
+
+  container.innerHTML = `<div class="aux-board-wrap">
+    ${convs
+      .map((c) => {
+        const btn = c.linked_task_id
+          ? `<button type="button" class="btn btn-sm" data-ka-open-linked="${escapeHtml(c.linked_task_id)}">已关联 ${escapeHtml(c.linked_task_key)}</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-ka-imp-conv="${escapeHtml(c.conversation_id)}">${ICONS.plus} 排期</button>`;
+        return `<div class="aux-task-item">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span style="font-size:11px;color:var(--k-muted)">${escapeHtml(c.date)} · ${c.step_count}步${c.status === "running" ? " · ●运行中" : ""}</span>
+            ${btn}
+          </div>
+          <div style="font-size:12.5px;font-weight:550">${escapeHtml(c.title)}</div>
+        </div>`;
+      })
+      .join("")}
+  </div>`;
+
+  container.querySelectorAll<HTMLButtonElement>("[data-ka-open-linked]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.kaOpenLinked) openDrawerFor(btn.dataset.kaOpenLinked);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-ka-imp-conv]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cid = btn.dataset.kaImpConv || "";
+      const conv = convs.find((x) => x.conversation_id === cid);
+      if (!conv) return;
+      const next = await callAppTool<Snapshot>("kaneo_app_import_conversation", {
+        project_id: conv.project_id,
+        conversation_id: conv.conversation_id,
+        title: conv.title,
+        conv_date: conv.date || snap?.today,
+        status: conv.status === "running" ? "in_progress" : "todo",
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        showToast("已转为甘特图任务");
+      }
+    });
+  });
+}
+
 function renderCompactTasks(container: HTMLElement): void {
   if (!snap) return;
   const tasks = snap.tasks;
@@ -141,7 +231,7 @@ function renderCompactTasks(container: HTMLElement): void {
   const canMsg = Boolean(caps.message);
   const canCtx = Boolean(caps.updateModelContext);
 
-  const statuses: TaskStatus[] = viewMode === "board" ? ["in_progress", "in_review", "todo", "done", "backlog"] : ALL_STATUSES;
+  const statuses: TaskStatus[] = ["in_progress", "in_review", "todo", "done", "backlog"];
   const groupsHtml = statuses
     .map((st) => {
       const items = tasks.filter((t) => t.status === st);
@@ -159,7 +249,10 @@ function renderCompactTasks(container: HTMLElement): void {
               const due = formatRelativeDue(t.due_date, snap!.today);
               return `<div class="aux-task-item" data-aux-open="${escapeHtml(t.id)}">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                  <span class="card-key">${escapeHtml(t.task_key)}</span>
+                  <div style="display:flex;align-items:center;gap:5px">
+                    <span class="card-key">${escapeHtml(t.task_key)}</span>
+                    ${isAllProjects() && t.project_name ? `<span class="proj-pill">${escapeHtml(t.project_name)}</span>` : ""}
+                  </div>
                   <div style="display:flex;align-items:center;gap:4px">
                     ${priorityBadgeHtml(t.priority)}
                     ${
@@ -197,7 +290,11 @@ function renderCompactTasks(container: HTMLElement): void {
     .join("");
 
   container.innerHTML = `<div class="aux-board-wrap">${
-    groupsHtml || `<div class="empty-state"><h3>暂无任务</h3><p>在上方输入框直接回车添加任务。</p></div>`
+    groupsHtml ||
+    `<div class="empty-state">
+      <h3>该项目暂无任务</h3>
+      <p>在上方输入回车创建，或切换到「会话」页签一键将 Antigravity 对话排入甘特图。</p>
+    </div>`
   }</div>`;
 
   container.querySelectorAll<HTMLElement>("[data-aux-open]").forEach((el) => {
@@ -213,6 +310,7 @@ function renderCompactTasks(container: HTMLElement): void {
       const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
         task_id: tid,
         status: sel.value,
+        return_project_id: snap?.active_project_id,
       });
       if (next) applySnapshot(next, true);
     });
@@ -237,38 +335,47 @@ function renderCompactTasks(container: HTMLElement): void {
 
 function renderAll(): void {
   if (!snap) {
-    root.innerHTML = `<div class="empty-state"><p>正在加载项目甘特图...</p></div>`;
+    root.innerHTML = `<div class="empty-state"><p>正在同步 Antigravity 项目...</p></div>`;
     return;
   }
 
+  const allMode = isAllProjects();
   const proj = activeProject();
+  const convCount = (snap.conversations || []).length;
 
   root.innerHTML = `
     <div class="aux-shell">
       <header class="aux-header">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
-          <select class="filter-select" id="ka-proj" style="max-width:170px;font-weight:600">
+        <div style="display:flex;align-items:center;gap:4px;min-width:0;flex:1">
+          <select class="filter-select" id="ka-proj" style="max-width:168px;font-weight:600">
+            <option value="${ALL_PROJECTS_ID}" ${allMode ? "selected" : ""}>全部项目总览 (${snap.total_stats.total})</option>
             ${snap.projects
               .map(
                 (p) =>
-                  `<option value="${escapeHtml(p.id)}" ${p.id === proj?.id ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(p.key)})</option>`
+                  `<option value="${escapeHtml(p.id)}" ${p.id === proj?.id ? "selected" : ""}>${p.is_active_agy ? "● " : ""}${escapeHtml(p.name)} (${p.stats.total})</option>`
               )
               .join("")}
           </select>
+          ${
+            !allMode && proj?.workspace_path
+              ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-scan" title="扫描工作区待办">${ICONS.scan}</button>`
+              : ""
+          }
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-new-proj" title="新建项目">${ICONS.plus}</button>
         </div>
 
-        <div style="display:flex;align-items:center;gap:5px">
+        <div style="display:flex;align-items:center;gap:4px">
           <div class="seg">
-            <button type="button" class="seg-btn ${viewMode === "gantt" ? "is-active" : ""}" data-ka-view="gantt">${ICONS.gantt}<span>甘特</span></button>
-            <button type="button" class="seg-btn ${viewMode !== "gantt" ? "is-active" : ""}" data-ka-view="list">${ICONS.list}<span>任务</span></button>
+            <button type="button" class="seg-btn ${auxTab === "gantt" ? "is-active" : ""}" data-ka-view="gantt">甘特</button>
+            <button type="button" class="seg-btn ${auxTab === "list" ? "is-active" : ""}" data-ka-view="list">任务</button>
+            <button type="button" class="seg-btn ${auxTab === "sessions" ? "is-active" : ""}" data-ka-view="sessions">会话${convCount ? `(${convCount})` : ""}</button>
           </div>
-          <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-refresh" title="刷新">${ICONS.refresh}</button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-refresh" title="刷新同步">${ICONS.refresh}</button>
         </div>
       </header>
 
       <div class="aux-quick-add">
-        <input id="ka-quick-input" placeholder="快速添加任务（回车即排期到今天）..." />
+        <input id="ka-quick-input" placeholder="添加任务到「${escapeHtml(proj?.name || snap.projects[0]?.name || "当前项目")}」（回车排期今天）..." />
         <button type="button" class="btn btn-primary btn-sm" id="ka-quick-btn">添加</button>
       </div>
 
@@ -282,6 +389,8 @@ function renderAll(): void {
     await callAppTool("kaneo_app_set_prefs", { patch: { active_project_id: pid } }).catch(() => {});
     await refresh(pid);
   });
+
+  root.querySelector("#ka-scan")?.addEventListener("click", () => openScanForActive());
 
   root.querySelector("#ka-new-proj")?.addEventListener("click", () => {
     openProjectModal(document.body, {
@@ -297,11 +406,11 @@ function renderAll(): void {
     });
   });
 
-  root.querySelector("#ka-refresh")?.addEventListener("click", () => void refresh(proj?.id));
+  root.querySelector("#ka-refresh")?.addEventListener("click", () => void refresh(snap?.active_project_id));
 
   root.querySelectorAll<HTMLButtonElement>("[data-ka-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      viewMode = btn.dataset.kaView as ViewMode;
+      auxTab = btn.dataset.kaView as AuxTab;
       renderAll();
     });
   });
@@ -311,8 +420,10 @@ function renderAll(): void {
     const title = inp?.value.trim() || "";
     if (!title || !snap) return;
     if (inp) inp.value = "";
+    const targetPid = proj?.id || snap.projects[0]?.id;
     const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
-      project_id: proj?.id,
+      project_id: targetPid,
+      return_project_id: snap.active_project_id,
       title,
       status: "todo",
       start_date: snap.today,
@@ -333,7 +444,7 @@ function renderAll(): void {
   });
 
   const content = root.querySelector<HTMLElement>("#ka-content")!;
-  if (viewMode === "gantt") {
+  if (auxTab === "gantt") {
     const api = renderGanttView(content, {
       tasks: snap.tasks,
       today: snap.today,
@@ -344,6 +455,7 @@ function renderAll(): void {
       showTaskRail: showRail,
       railWidth: 148,
       showDependencies: true,
+      showProjectBadge: allMode,
       compact: true,
       onShiftWindow: (delta) => {
         windowStart = addDays(windowStart, delta);
@@ -374,6 +486,7 @@ function renderAll(): void {
           task_id: task.id,
           start_date: startDate,
           due_date: dueDate,
+          return_project_id: snap?.active_project_id,
         });
         if (next) {
           applySnapshot(next, true);
@@ -385,15 +498,26 @@ function renderAll(): void {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
+          return_project_id: snap?.active_project_id,
         });
         if (next) applySnapshot(next, true);
       },
       onCreateTask: () => root.querySelector<HTMLInputElement>("#ka-quick-input")?.focus(),
+      onScanWorkspace: !allMode && proj?.workspace_path ? openScanForActive : undefined,
+      onOpenSessions:
+        convCount > 0
+          ? () => {
+              auxTab = "sessions";
+              renderAll();
+            }
+          : undefined,
     });
     if (!didInitialScroll) {
       didInitialScroll = true;
       window.requestAnimationFrame(() => api.scrollToDate(snap!.today));
     }
+  } else if (auxTab === "sessions") {
+    renderCompactSessions(content);
   } else {
     renderCompactTasks(content);
   }
@@ -414,11 +538,11 @@ window.setInterval(() => {
   if (!document.hidden && !openDrawerTaskId && snap) {
     void refresh(snap.active_project_id);
   }
-}, 5000);
+}, 6000);
 
 renderAll();
 await app.connect();
 applyThemeFromContext(app.getHostContext());
 if (!snap) {
-  void refresh();
+  void refresh(undefined, true);
 }

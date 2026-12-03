@@ -11,7 +11,14 @@ import threading
 from typing import Any
 
 from server import __version__
-from server.store import KaneoStore, PRIORITY_LABELS_ZH, STATUS_LABELS_ZH, VALID_PRIORITIES, VALID_STATUSES
+from server.store import (
+    ALL_PROJECTS_ID,
+    KaneoStore,
+    PRIORITY_LABELS_ZH,
+    STATUS_LABELS_ZH,
+    VALID_PRIORITIES,
+    VALID_STATUSES,
+)
 
 SERVER_INFO = {"name": "kaneo-board", "version": __version__}
 WORKSPACE_URI = "ui://kaneo-board/workspace.html"
@@ -25,14 +32,14 @@ RESOURCES: list[dict[str, Any]] = [
     {
         "uri": WORKSPACE_URI,
         "name": "项目管理工作台 (Kaneo 风格)",
-        "description": "全屏多项目管理工作台，包含 Kaneo 风格甘特图、看板、任务清单与工作区项目分组。",
+        "description": "全屏多项目管理工作台，自动同步全部 Antigravity 项目、活跃会话、全局甘特图、看板与待办池。",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
     {
         "uri": AUXPANE_URI,
         "name": "项目甘特图与任务面板",
-        "description": "右侧辅助面板轻量甘特图与任务列表，支持与当前对话 Agent 一键联动。",
+        "description": "右侧辅助面板轻量甘特图、任务与当前项目会话动态，自动匹配当前活跃 Antigravity 项目。",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
@@ -93,13 +100,13 @@ TASK_SCHEMA_PROPS: dict[str, Any] = {
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "kaneo_open_workspace",
-        "description": "打开左侧栏全屏项目管理工作台（Kaneo 风格甘特图、看板、任务清单与 Backlog）。",
+        "description": "打开左侧栏全屏项目管理工作台（自动同步 Antigravity 全部项目，支持全局总览甘特图、单项目甘特图、看板、清单与会话动态）。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "可选：项目 ID、Key 或名称"},
-                "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配关联项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog"]},
+                "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称，或 '__all__' 查看全部项目总览"},
+                "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应 Antigravity 项目"},
+                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog", "sessions"]},
             },
             "additionalProperties": False,
         },
@@ -115,13 +122,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "kaneo_open_panel",
-        "description": "在右侧「插件」辅助面板打开轻量 Kaneo 甘特图与任务看板，支持边对话边排期与一键发送任务给 Agent。",
+        "description": "在右侧「插件」辅助面板打开轻量 Kaneo 甘特图与任务看板，空参时自动定位当前活跃的 Antigravity 项目。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "可选：项目 ID、Key 或名称"},
-                "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配关联项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog"]},
+                "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
+                "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应项目"},
+                "view": {"type": "string", "enum": ["gantt", "board", "list", "sessions"]},
             },
             "additionalProperties": False,
         },
@@ -136,8 +143,28 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "kaneo_sync_projects",
+        "description": "立即同步本机 Antigravity 的全部项目定义（~/.gemini/config/projects/）与最近会话活跃度。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "kaneo_scan_workspace",
+        "description": "只读扫描指定项目（或当前工作区）绑定目录中的 Markdown 待办（TODO.md/DEVLOG.md/README.md 等）及 Git 分支与提交记录，可选一键导入为任务。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID、Key 或名称"},
+                "workspace_path": {"type": "string", "description": "可选：工作区路径"},
+                "auto_import": {"type": "boolean", "default": False, "description": "是否直接把未导入的待办写入该项目看板"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
         "name": "kaneo_list_projects",
-        "description": "列出本地项目管理看板中的所有项目、工作区绑定路径及任务完成进度统计。",
+        "description": "列出所有已同步的 Antigravity 项目与手动项目、关联工作区路径、会话活跃度及任务完成进度。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -166,11 +193,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "kaneo_list_tasks",
-        "description": "查询指定项目或当前工作区关联项目下的任务列表与甘特图排期。",
+        "description": "查询指定项目（支持 '__all__' 查全部项目）或当前工作区关联项目下的任务列表与甘特图排期。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "项目 ID、Key 或名称"},
+                "project_id": {"type": "string", "description": "项目 ID、Key、名称或 '__all__'"},
                 "workspace_path": {"type": "string", "description": "当前工作区路径（自动查找绑定项目）"},
                 "status": {"type": "string", "enum": list(VALID_STATUSES)},
                 "priority": {"type": "string", "enum": list(VALID_PRIORITIES)},
@@ -190,7 +217,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "project_id": {"type": "string", "description": "目标项目 ID、Key 或名称"},
-                "workspace_path": {"type": "string", "description": "若未指定 project_id，自动匹配或创建对应工作区项目"},
+                "workspace_path": {"type": "string", "description": "若未指定 project_id，自动匹配对应 Antigravity 工作区项目"},
                 **TASK_SCHEMA_PROPS,
             },
             "required": ["title"],
@@ -200,11 +227,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "kaneo_update_task",
-        "description": "更新指定任务（通过 task_id 或 task_key 如 DEMO-3）的状态、排期、优先级、子任务、依赖或描述。",
+        "description": "更新指定任务（通过 task_id 或 task_key 如 BICV-1）的状态、排期、优先级、子任务、依赖或描述。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "minLength": 1, "description": "任务 ID 或编号（如 DEMO-3）"},
+                "task_id": {"type": "string", "minLength": 1, "description": "任务 ID 或编号（如 BICV-1）"},
                 **TASK_SCHEMA_PROPS,
             },
             "required": ["task_id"],
@@ -231,7 +258,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "可选：仅导出指定项目，不填则导出全部"},
+                "project_id": {"type": "string", "description": "可选：仅导出指定项目，不填或 '__all__' 导出全部"},
                 "format": {"type": "string", "enum": ["json", "markdown"], "default": "markdown"},
             },
             "additionalProperties": False,
@@ -241,13 +268,68 @@ TOOLS: list[dict[str, Any]] = [
     # ----------------- App-only tools (hidden from model) -----------------
     {
         "name": "kaneo_app_bootstrap",
-        "description": "App-only: fetch full project list, active project tasks, labels, and preferences.",
+        "description": "App-only: sync Antigravity projects and fetch snapshot.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project_id": {"type": "string"},
                 "workspace_path": {"type": "string"},
+                "prefer_active_agy": {"type": "boolean", "default": False},
             },
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "kaneo_app_sync_agy",
+        "description": "App-only: force re-sync of Antigravity projects and return fresh snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "kaneo_app_scan_workspace",
+        "description": "App-only: scan local workspace folders for Markdown TODOs and Git status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_id": {"type": "string", "minLength": 1}},
+            "required": ["project_id"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "kaneo_app_import_todos",
+        "description": "App-only: import selected scanned workspace TODOs into a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "items": {"type": "array", "items": {"type": "object"}},
+                "schedule_unscheduled": {"type": "boolean", "default": True},
+            },
+            "required": ["project_id", "items"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "kaneo_app_import_conversation",
+        "description": "App-only: convert an Antigravity conversation into a scheduled task.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "conversation_id": {"type": "string", "minLength": 1},
+                "title": {"type": "string", "minLength": 1},
+                "conv_date": {"type": "string"},
+                "status": {"type": "string", "enum": list(VALID_STATUSES)},
+                "return_project_id": {"type": "string"},
+            },
+            "required": ["project_id", "conversation_id", "title"],
             "additionalProperties": False,
         },
         "_meta": {"ui": {"visibility": ["app"]}},
@@ -279,6 +361,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "task_id": {"type": "string"},
                 "project_id": {"type": "string"},
+                "return_project_id": {"type": "string"},
                 "position": {"type": "number"},
                 **TASK_SCHEMA_PROPS,
             },
@@ -330,9 +413,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": "App-only: persist UI preferences.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "patch": {"type": "object"},
-            },
+            "properties": {"patch": {"type": "object"}},
             "required": ["patch"],
             "additionalProperties": False,
         },
@@ -397,16 +478,32 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
     if name in {"kaneo_open_workspace", "kaneo_open_panel"}:
         active_id = data.get("active_project_id")
         projects = data.get("projects") or []
-        active = next((p for p in projects if p["id"] == active_id), None)
         tasks = data.get("tasks") or []
+        if active_id == ALL_PROJECTS_ID:
+            return f"已打开「全部项目总览」：共 {len(projects)} 个项目、{len(tasks)} 项任务。"
+        active = next((p for p in projects if p["id"] == active_id), None)
         if active:
             done = sum(1 for t in tasks if t["status"] == "done")
             sched = sum(1 for t in tasks if t["start_date"] or t["due_date"])
             return (
                 f"已打开项目「{active['name']} ({active['key']})」："
-                f"共 {len(tasks)} 项任务（已完成 {done}，已排期甘特图 {sched}），本地共有 {len(projects)} 个项目。"
+                f"共 {len(tasks)} 项任务（已完成 {done}，已排期甘特图 {sched}），已同步 {len(projects)} 个项目。"
             )
         return f"已打开项目管理工作台（当前 {len(projects)} 个项目）。"
+    if name == "kaneo_sync_projects":
+        return (
+            f"已同步 Antigravity 项目：共发现 {data.get('discovered', 0)} 个真实项目"
+            f"（新增 {data.get('added', 0)}，更新 {data.get('updated', 0)}）。"
+        )
+    if name == "kaneo_scan_workspace":
+        todos = data.get("todos") or []
+        repos = data.get("git_repos") or []
+        imp = data.get("import_result")
+        extra = f"，已自动导入 {imp['imported']} 条待办" if imp else ""
+        return (
+            f"扫描项目「{data.get('project_name', '')}」完成："
+            f"发现 {len(todos)} 条 Markdown 待办、{len(repos)} 个 Git 仓库{extra}。"
+        )
     if name == "kaneo_list_projects":
         projects = data.get("projects") or []
         if not projects:
@@ -414,9 +511,12 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
         lines = []
         for p in projects:
             st = p["stats"]
+            src = "AGY" if p.get("source") == "antigravity" else "手动"
+            act = " [当前活跃]" if p.get("is_active_agy") else ""
             wp = f" | 工作区: {p['workspace_path']}" if p["workspace_path"] else ""
             lines.append(
-                f"- {p['name']} ({p['key']}, id={p['id']}): {st['done']}/{st['total']} 已完成, {st['scheduled']} 已排期{wp}"
+                f"- [{src}] {p['name']} ({p['key']}){act}: {st['done']}/{st['total']} 已完成, "
+                f"{p.get('conversation_count', 0)} 个会话{wp}"
             )
         return "\n".join(lines)
     if name == "kaneo_list_tasks":
@@ -442,14 +542,39 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
 
 
 def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    if name in {"kaneo_open_workspace", "kaneo_open_panel"}:
+    if name == "kaneo_open_workspace":
         return store.get_snapshot(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
             view=args.get("view"),
+            prefer_active_agy=False,
         )
+    if name == "kaneo_open_panel":
+        return store.get_snapshot(
+            project_id=args.get("project_id"),
+            workspace_path=args.get("workspace_path"),
+            view=args.get("view"),
+            prefer_active_agy=not args.get("project_id") and not args.get("workspace_path"),
+        )
+    if name == "kaneo_sync_projects":
+        res = store.sync_antigravity_projects()
+        res["projects"] = store.list_projects()
+        return res
+    if name == "kaneo_scan_workspace":
+        pid = store.resolve_project_id(
+            project_id=args.get("project_id"),
+            workspace_path=args.get("workspace_path"),
+            prefer_active_agy=True,
+        )
+        if not pid or pid == ALL_PROJECTS_ID:
+            raise ValueError("Please specify a concrete project_id or workspace_path to scan.")
+        scan = store.scan_project_workspace(pid)
+        if args.get("auto_import"):
+            pending = [t for t in scan["todos"] if not t.get("already_imported")]
+            scan["import_result"] = store.import_workspace_todos(pid, pending)
+        return scan
     if name == "kaneo_list_projects":
-        return {"projects": store.list_projects(workspace_path=args.get("workspace_path"))}
+        return {"projects": store.list_projects(workspace_path=args.get("workspace_path"), refresh_agy=True)}
     if name == "kaneo_create_project":
         proj = store.create_project(
             name=str(args["name"]),
@@ -507,7 +632,37 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         return store.get_snapshot(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
+            prefer_active_agy=bool(args.get("prefer_active_agy", False)),
         )
+    if name == "kaneo_app_sync_agy":
+        sync_res = store.sync_antigravity_projects()
+        snap = store.get_snapshot(project_id=args.get("project_id"))
+        snap["sync_result"] = sync_res
+        return snap
+    if name == "kaneo_app_scan_workspace":
+        return store.scan_project_workspace(str(args["project_id"]))
+    if name == "kaneo_app_import_todos":
+        pid = str(args["project_id"])
+        res = store.import_workspace_todos(
+            pid,
+            args.get("items") or [],
+            schedule_unscheduled=bool(args.get("schedule_unscheduled", True)),
+        )
+        snap = store.get_snapshot(project_id=pid)
+        snap["import_result"] = res
+        return snap
+    if name == "kaneo_app_import_conversation":
+        task = store.import_conversation_as_task(
+            project_id=str(args["project_id"]),
+            conversation_id=str(args["conversation_id"]),
+            title=str(args["title"]),
+            conv_date=args.get("conv_date"),
+            status=args.get("status"),
+        )
+        ret_pid = args.get("return_project_id") or task["project_id"]
+        snap = store.get_snapshot(project_id=ret_pid)
+        snap["saved_task"] = task
+        return snap
     if name == "kaneo_app_save_project":
         action = args["action"]
         if action == "create":
@@ -541,7 +696,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
     if name == "kaneo_app_save_task":
         tid = args.get("task_id")
         if tid:
-            patch = {k: v for k, v in args.items() if k not in {"task_id", "project_id"}}
+            patch = {k: v for k, v in args.items() if k not in {"task_id", "project_id", "return_project_id"}}
             task = store.update_task(str(tid), patch)
         else:
             task = store.create_task(
@@ -558,7 +713,8 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
                 blocked_by=args.get("blocked_by"),
                 linked_files=args.get("linked_files"),
             )
-        snap = store.get_snapshot(project_id=task["project_id"])
+        ret_pid = args.get("return_project_id") or task["project_id"]
+        snap = store.get_snapshot(project_id=ret_pid)
         snap["saved_task"] = task
         return snap
     if name == "kaneo_app_delete_task":
@@ -673,11 +829,14 @@ def main(argv: list[str] | None = None) -> int:
     store = KaneoStore(data_dir=data_dir)
 
     if "--doctor" in cli_args:
+        projects = store.list_projects()
+        agy_projects = [p for p in projects if p.get("source") == "antigravity"]
         report = {
             "ok": (UI_DIST_DIR / "workspace.html").is_file() and (UI_DIST_DIR / "auxpane.html").is_file(),
             "version": __version__,
             "db_path": str(store.db_path),
-            "projects": len(store.list_projects()),
+            "projects": len(projects),
+            "antigravity_projects": len(agy_projects),
             "workspace_html": (UI_DIST_DIR / "workspace.html").is_file(),
             "auxpane_html": (UI_DIST_DIR / "auxpane.html").is_file(),
         }

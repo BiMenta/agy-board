@@ -9,10 +9,15 @@
 
 ## 核心特性
 
-1. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
+1. **自动绑定全部 Antigravity 项目 & 活跃会话联动**
+   - 自动只读同步 `~/.gemini/config/projects/*.json` 中你在 Antigravity 里打开的全部真实项目（自动过滤内部 sidecar 虚拟条目），并按最近会话活跃度排序。
+   - **自动识别当前活跃项目**：打开右侧辅助面板时自动定位你正在工作的 Antigravity 项目；左侧栏支持一键切换「**全部项目总览**」跨项目甘特图与单项目视图。
+   - **会话动态一键排期**：在「会话动态」页签直接浏览各项目的真实 Antigravity 对话记录，一键转为带日期的甘特图任务。
+   - **扫描工作区待办 & Git 状态**：只读扫描项目绑定目录中的 `TODO.md` / `DEVLOG.md` / `README.md` 待办项（`- [ ]`）以及当前 Git 分支与近期提交，勾选一键导入看板与甘特图。
+2. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
    - **左侧边栏全屏工作台（`global` 入口 →「项目管理」）**：宽屏多项目管理界面，适合多周甘特图排期与多列看板。
    - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
-2. **还原 Kaneo 极简甘特图交互**
+3. **还原 Kaneo 极简甘特图交互**
    - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
    - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
    - 支持周期翻页、日期选择器、**回到今天**高亮定位、时间轴缩放（紧凑 / 标准 / 宽松）、**极简灰 / 状态着色**风格切换、`blocked_by` 前置依赖连线，以及底部未排期任务托盘。
@@ -56,8 +61,10 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 
 | 工具名 | 说明 |
 | :--- | :--- |
-| `kaneo_open_workspace` | 打开左侧栏全屏「项目管理」工作台（`global` 入口） |
-| `kaneo_open_panel` | 打开/刷新右侧「项目甘特图」辅助面板（`aux_pane` 入口） |
+| `kaneo_open_workspace` | 打开左侧栏全屏「项目管理」工作台（`global` 入口，支持 `__all__` 全部项目总览） |
+| `kaneo_open_panel` | 打开/刷新右侧「项目甘特图」辅助面板（`aux_pane` 入口，空参自动定位当前活跃项目） |
+| `kaneo_sync_projects` | 立即同步 `~/.gemini/config/projects/` 中的全部 Antigravity 项目与会话活跃度 |
+| `kaneo_scan_workspace` | 只读扫描项目工作区目录中的 Markdown 待办与 Git 分支/提交，可选一键导入 |
 | `kaneo_list_projects` | 列出项目、工作区绑定与进度统计 |
 | `kaneo_create_project` | 新建项目并可选绑定 `workspace_path` |
 | `kaneo_list_tasks` | 按项目、工作区、状态、优先级或关键词查询任务 |

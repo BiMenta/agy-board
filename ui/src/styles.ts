@@ -1225,4 +1225,102 @@ button, input, select, textarea { font: inherit; color: inherit; }
   justify-content: space-between;
   gap: 6px;
 }
+
+/* ---------- Antigravity Sync, Sessions & Workspace Scanner ---------- */
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--k-ok);
+  flex: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--k-ok) 22%, transparent);
+}
+.offline-tag {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--k-surface-2);
+  color: var(--k-subtle);
+  flex: none;
+}
+.proj-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--k-surface-2);
+  color: var(--k-text-2);
+  font-size: 10px;
+  font-weight: 600;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.session-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--k-border);
+  border-radius: 9px;
+  background: var(--k-surface);
+}
+.session-card:hover { border-color: var(--k-muted); }
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.session-title {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--k-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--k-muted);
+}
+.scan-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--k-border-subtle);
+  border-radius: 7px;
+  background: var(--k-sidebar);
+  font-size: 12px;
+}
+.scan-row.is-imported { opacity: 0.55; }
+.git-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--k-surface-2);
+  border: 1px solid var(--k-border);
+  font-size: 11px;
+  font-family: var(--k-mono);
+}
 `;

@@ -4,10 +4,20 @@ import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS } from "./icons.js";
 import { renderListView } from "./list.js";
-import { openImportExportModal, openNewTaskModal, openProjectModal } from "./modals.js";
+import { openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
 import { KANEO_BASE_CSS } from "./styles.js";
-import type { Project, Snapshot, TabScope, Task, TaskPriority, TaskStatus, ViewMode } from "./types.js";
-import { PRIORITY_META } from "./types.js";
+import type {
+  ConversationItem,
+  Project,
+  Snapshot,
+  TabScope,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  ViewMode,
+  WorkspaceScanResult,
+} from "./types.js";
+import { ALL_PROJECTS_ID, PRIORITY_META } from "./types.js";
 import { addDays, applyThemeFromContext, escapeHtml, extractStructuredPayload, showToast } from "./utils.js";
 
 const styleEl = document.createElement("style");
@@ -15,7 +25,7 @@ styleEl.textContent = KANEO_BASE_CSS;
 document.head.append(styleEl);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "项目管理 · Kaneo", version: "1.0.0" }, {});
+const app = new App({ name: "项目管理 · Kaneo", version: "1.1.0" }, {});
 
 let snap: Snapshot | null = null;
 let sidebarCollapsed = false;
@@ -30,8 +40,12 @@ let didInitialScroll = false;
 let activeDrawerClose: (() => void) | null = null;
 let openDrawerTaskId: string | null = null;
 
+function isAllProjects(): boolean {
+  return snap?.active_project_id === ALL_PROJECTS_ID;
+}
+
 function activeProject(): Project | null {
-  if (!snap) return null;
+  if (!snap || isAllProjects()) return null;
   return snap.projects.find((p) => p.id === snap!.active_project_id) || snap.projects[0] || null;
 }
 
@@ -46,6 +60,7 @@ function filteredTasks(): Task[] {
         t.task_key.toLowerCase().includes(q) ||
         t.assignee.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
+        (t.project_name || "").toLowerCase().includes(q) ||
         t.labels.some((l) => l.name.toLowerCase().includes(q));
       if (!hit) return false;
     }
@@ -75,9 +90,9 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
     dayWidth = next.preferences.day_width;
   }
   if (next.requested_view) {
-    if (next.requested_view === "backlog") {
-      tabScope = "backlog";
-    } else if (next.requested_view === "gantt" || next.requested_view === "board" || next.requested_view === "list") {
+    if (next.requested_view === "backlog") tabScope = "backlog";
+    else if (next.requested_view === "sessions") tabScope = "sessions";
+    else if (next.requested_view === "gantt" || next.requested_view === "board" || next.requested_view === "list") {
       tabScope = "tasks";
       viewMode = next.requested_view;
     }
@@ -98,67 +113,75 @@ async function savePrefs(patch: Record<string, unknown>): Promise<void> {
   try {
     await callAppTool("kaneo_app_set_prefs", { patch });
   } catch {
-    // Non-fatal preference sync error
+    // non-fatal
   }
 }
 
 function renderSidebarProjects(): string {
   if (!snap) return "";
-  const workspaceProjects = snap.projects.filter((p) => Boolean(p.workspace_path));
-  const generalProjects = snap.projects.filter((p) => !p.workspace_path);
+  const agyProjects = snap.projects.filter((p) => p.source === "antigravity");
+  const manualProjects = snap.projects.filter((p) => p.source !== "antigravity");
 
   const renderProjBtn = (p: Project) => {
     const isAct = p.id === snap?.active_project_id;
-    const subtitle = p.workspace_name ? ` title="${escapeHtml(p.workspace_path)}"` : "";
-    return `<button type="button" class="sb-item ${isAct ? "is-active" : ""}" data-select-proj="${escapeHtml(p.id)}"${subtitle}>
-      <span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>
+    const tipParts = [p.workspace_path || "无绑定目录"];
+    if (p.conversation_count) tipParts.push(`${p.conversation_count} 个会话`);
+    if (!p.exists_on_disk) tipParts.push("目录未挂载");
+    return `<button type="button" class="sb-item ${isAct ? "is-active" : ""}" data-select-proj="${escapeHtml(p.id)}" title="${escapeHtml(tipParts.join(" · "))}">
+      ${p.is_active_agy ? `<span class="live-dot" title="当前 Antigravity 活跃项目"></span>` : `<span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>`}
       <span class="sb-item-name">${escapeHtml(p.name)}</span>
+      ${!p.exists_on_disk ? `<span class="offline-tag">离线</span>` : ""}
       <span class="sb-item-count">${p.stats.done}/${p.stats.total}</span>
     </button>`;
   };
 
-  let html = "";
-  if (workspaceProjects.length) {
-    // Group by workspace directory
-    const byDir = new Map<string, Project[]>();
-    for (const p of workspaceProjects) {
-      const key = p.workspace_name || p.workspace_path;
-      const list = byDir.get(key) || [];
-      list.push(p);
-      byDir.set(key, list);
-    }
-    for (const [dirName, list] of byDir.entries()) {
-      html += `<div class="sb-group-label" title="${escapeHtml(list[0].workspace_path)}">${ICONS.folder}<span>${escapeHtml(dirName)}</span></div>`;
-      html += list.map(renderProjBtn).join("");
-    }
+  let html = `
+    <button type="button" class="sb-item ${isAllProjects() ? "is-active" : ""}" data-select-proj="${ALL_PROJECTS_ID}" style="margin-bottom:4px">
+      ${ICONS.layers}
+      <span class="sb-item-name">全部项目总览</span>
+      <span class="sb-item-count">${snap.total_stats.done}/${snap.total_stats.total}</span>
+    </button>
+  `;
+
+  if (agyProjects.length) {
+    html += `<div class="sb-group-label" style="justify-content:space-between">
+      <span style="display:inline-flex;align-items:center;gap:5px">${ICONS.folder}<span>Antigravity 项目 (${agyProjects.length})</span></span>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" id="kw-sync-agy" title="立即重新同步 Antigravity 项目" style="width:20px;height:20px">${ICONS.refresh}</button>
+    </div>`;
+    html += agyProjects.map(renderProjBtn).join("");
   }
 
-  if (generalProjects.length) {
-    html += `<div class="sb-group-label">${ICONS.globe}<span>通用项目</span></div>`;
-    html += generalProjects.map(renderProjBtn).join("");
+  if (manualProjects.length) {
+    html += `<div class="sb-group-label">${ICONS.globe}<span>手动项目 (${manualProjects.length})</span></div>`;
+    html += manualProjects.map(renderProjBtn).join("");
   }
 
-  return html || `<div style="padding:10px 8px;font-size:12px;color:var(--k-subtle)">点击右上角 + 创建项目</div>`;
+  return html;
 }
 
 function openDrawerFor(taskId: string): void {
   if (!snap) return;
   const task = snap.tasks.find((t) => t.id === taskId);
   if (!task) return;
+  const taskProj = snap.projects.find((p) => p.id === task.project_id) || activeProject();
   activeDrawerClose?.();
   openDrawerTaskId = taskId;
   activeDrawerClose = openTaskDrawer(document.body, {
     app,
     task,
-    project: activeProject(),
-    allTasks: snap.tasks,
+    project: taskProj,
+    allTasks: snap.tasks.filter((t) => t.project_id === task.project_id),
     labelPalette: snap.label_palette,
     onClose: () => {
       activeDrawerClose = null;
       openDrawerTaskId = null;
     },
     onSave: async (tid, patch) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", { task_id: tid, ...patch });
+      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        task_id: tid,
+        return_project_id: snap?.active_project_id,
+        ...patch,
+      });
       if (next) applySnapshot(next, true);
     },
     onDelete: async (tid) => {
@@ -174,17 +197,110 @@ function openDrawerFor(taskId: string): void {
   });
 }
 
-function renderAll(): void {
-  if (!snap) {
-    root.innerHTML = `<div class="empty-state"><p>正在加载项目管理工作台...</p></div>`;
+function openScanForActive(): void {
+  const proj = activeProject();
+  if (!proj) return;
+  openWorkspaceScanModal(document.body, {
+    project: proj,
+    onScan: async () => {
+      return await callAppTool<WorkspaceScanResult>("kaneo_app_scan_workspace", { project_id: proj.id });
+    },
+    onImport: async (items, scheduleUnscheduled) => {
+      const next = await callAppTool<Snapshot>("kaneo_app_import_todos", {
+        project_id: proj.id,
+        items,
+        schedule_unscheduled: scheduleUnscheduled,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        const cnt = next.import_result?.imported ?? items.length;
+        showToast(`已导入 ${cnt} 条工作区待办`);
+      }
+    },
+  });
+}
+
+function renderSessionsView(container: HTMLElement): void {
+  if (!snap) return;
+  const convs: ConversationItem[] = snap.conversations || [];
+  if (!convs.length) {
+    container.innerHTML = `<div class="empty-state">
+      ${ICONS.chat}
+      <h3>暂无关联 Antigravity 会话</h3>
+      <p>在该项目中启动 Antigravity 对话后，这里会自动同步最近会话记录，可一键转为甘特图排期任务。</p>
+    </div>`;
     return;
   }
 
+  container.innerHTML = `<div class="session-list">
+    ${convs
+      .map((c) => {
+        const runningBadge =
+          c.status === "running"
+            ? `<span class="meta-chip" style="color:var(--k-ok);border-color:color-mix(in srgb, var(--k-ok) 40%, var(--k-border))">● 进行中</span>`
+            : "";
+        const projBadge = isAllProjects()
+          ? `<span class="proj-pill"><span class="sb-dot" style="width:6px;height:6px;background:${escapeHtml(c.project_color)}"></span>${escapeHtml(c.project_name)}</span>`
+          : "";
+        const actionBtn = c.linked_task_id
+          ? `<button type="button" class="btn btn-sm" data-open-linked="${escapeHtml(c.linked_task_id)}">已关联 · ${escapeHtml(c.linked_task_key)}</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-conv-import="${escapeHtml(c.conversation_id)}">${ICONS.plus} 加入甘特图</button>`;
+
+        return `<div class="session-card">
+          <div class="session-main">
+            <div class="session-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</div>
+            <div class="session-meta">
+              ${projBadge}
+              ${runningBadge}
+              <span>${escapeHtml(c.date || "")}</span>
+              <span>· ${c.step_count} 步</span>
+            </div>
+          </div>
+          <div>${actionBtn}</div>
+        </div>`;
+      })
+      .join("")}
+  </div>`;
+
+  container.querySelectorAll<HTMLButtonElement>("[data-open-linked]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.openLinked) openDrawerFor(btn.dataset.openLinked);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-conv-import]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cid = btn.dataset.convImport || "";
+      const conv = convs.find((x) => x.conversation_id === cid);
+      if (!conv) return;
+      const next = await callAppTool<Snapshot>("kaneo_app_import_conversation", {
+        project_id: conv.project_id,
+        conversation_id: conv.conversation_id,
+        title: conv.title,
+        conv_date: conv.date || snap?.today,
+        status: conv.status === "running" ? "in_progress" : "todo",
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        showToast(`已将「${conv.title}」加入甘特图`);
+      }
+    });
+  });
+}
+
+function renderAll(): void {
+  if (!snap) {
+    root.innerHTML = `<div class="empty-state"><p>正在同步 Antigravity 项目...</p></div>`;
+    return;
+  }
+
+  const allMode = isAllProjects();
   const proj = activeProject();
   const tasks = filteredTasks();
-  const visibleTasksForGantt = tasks; // Kaneo includes backlog tasks with dates on Gantt
   const nonBacklogCount = tasks.filter((t) => t.status !== "backlog").length;
   const backlogCount = tasks.filter((t) => t.status === "backlog").length;
+  const convCount = (snap.conversations || []).length;
 
   root.innerHTML = `
     <div class="shell">
@@ -194,12 +310,7 @@ function renderAll(): void {
             <div class="sb-logo">K</div>
             <span class="sb-brand-name">项目管理</span>
           </div>
-          <button type="button" class="btn btn-ghost btn-icon" id="kw-new-proj" title="新建项目">${ICONS.plus}</button>
-        </div>
-
-        <div class="sb-section-head">
-          <span>项目列表</span>
-          <span>${snap.projects.length}</span>
+          <button type="button" class="btn btn-ghost btn-icon" id="kw-new-proj" title="新建手动项目">${ICONS.plus}</button>
         </div>
 
         <div class="sb-scroll">${renderSidebarProjects()}</div>
@@ -215,29 +326,37 @@ function renderAll(): void {
             <div class="topbar-left">
               <button type="button" class="btn btn-ghost btn-icon" id="kw-toggle-sb" title="折叠/展开侧栏">${ICONS.sidebar}</button>
               <div class="crumb">
-                <span class="crumb-root">工作台</span>
+                <span class="crumb-root">Antigravity</span>
                 <span class="crumb-sep">/</span>
-                <span class="crumb-proj">${escapeHtml(proj?.name || "未选择项目")}</span>
+                <span class="crumb-proj">${allMode ? "全部项目总览" : escapeHtml(proj?.name || "未选择项目")}</span>
                 ${
-                  proj?.key
+                  !allMode && proj?.key
                     ? `<span class="card-key" style="margin-left:2px">${escapeHtml(proj.key)}</span>`
                     : ""
                 }
               </div>
               ${
-                proj?.workspace_path
-                  ? `<span class="ws-badge" title="${escapeHtml(proj.workspace_path)}">${ICONS.folder}<span>${escapeHtml(proj.workspace_name || proj.workspace_path)}</span></span>`
+                !allMode && proj?.workspace_path
+                  ? `<span class="ws-badge" title="${escapeHtml((proj.workspace_paths || [proj.workspace_path]).join("\n"))}">${ICONS.folder}<span>${escapeHtml(proj.workspace_name || proj.workspace_path)}${
+                      proj.workspace_paths.length > 1 ? ` +${proj.workspace_paths.length - 1}` : ""
+                    }</span></span>`
                   : ""
               }
+              ${!allMode && proj?.is_active_agy ? `<span class="meta-chip" style="color:var(--k-ok)">● 当前活跃</span>` : ""}
             </div>
 
             <div class="topbar-right">
               ${
-                proj
+                !allMode && proj?.workspace_path
+                  ? `<button type="button" class="btn btn-sm" id="kw-scan-ws" title="扫描工作区 Markdown 待办与 Git 状态">${ICONS.scan}<span>扫描待办</span></button>`
+                  : ""
+              }
+              ${
+                !allMode && proj
                   ? `<button type="button" class="btn btn-ghost btn-sm" id="kw-edit-proj" title="项目设置">${ICONS.edit}<span>设置</span></button>`
                   : ""
               }
-              <button type="button" class="btn btn-ghost btn-icon" id="kw-refresh" title="刷新同步">${ICONS.refresh}</button>
+              <button type="button" class="btn btn-ghost btn-icon" id="kw-refresh" title="同步项目与会话">${ICONS.refresh}</button>
               <button type="button" class="btn btn-primary" id="kw-new-task">${ICONS.plus}<span>新建任务</span></button>
             </div>
           </header>
@@ -247,23 +366,34 @@ function renderAll(): void {
               <div class="seg">
                 <button type="button" class="seg-btn ${tabScope === "tasks" ? "is-active" : ""}" data-scope="tasks">任务</button>
                 <button type="button" class="seg-btn ${tabScope === "backlog" ? "is-active" : ""}" data-scope="backlog">待办池${backlogCount ? ` (${backlogCount})` : ""}</button>
+                <button type="button" class="seg-btn ${tabScope === "sessions" ? "is-active" : ""}" data-scope="sessions">${ICONS.chat}<span>会话动态${convCount ? ` (${convCount})` : ""}</span></button>
               </div>
-              <span class="task-count-pill">${tabScope === "backlog" ? `${backlogCount} 项待办池任务` : `${nonBacklogCount} 项进行中/待办任务`}</span>
+              <span class="task-count-pill">${
+                tabScope === "sessions"
+                  ? `${convCount} 条 Antigravity 会话`
+                  : tabScope === "backlog"
+                    ? `${backlogCount} 项待办池任务`
+                    : `${nonBacklogCount} 项任务`
+              }</span>
             </div>
 
             <div class="subbar-right">
-              <div class="search-box">
-                ${ICONS.search}
-                <input id="kw-search" value="${escapeHtml(searchQuery)}" placeholder="搜索任务/标签..." />
-              </div>
-              <select class="filter-select" id="kw-prio-filter" aria-label="优先级筛选">
-                <option value="">全部优先级</option>
-                ${(["urgent", "high", "medium", "low"] as TaskPriority[])
-                  .map(
-                    (p) => `<option value="${p}" ${priorityFilter === p ? "selected" : ""}>${escapeHtml(PRIORITY_META[p].label)}优先级</option>`
-                  )
-                  .join("")}
-              </select>
+              ${
+                tabScope !== "sessions"
+                  ? `<div class="search-box">
+                      ${ICONS.search}
+                      <input id="kw-search" value="${escapeHtml(searchQuery)}" placeholder="搜索任务/项目/标签..." />
+                    </div>
+                    <select class="filter-select" id="kw-prio-filter" aria-label="优先级筛选">
+                      <option value="">全部优先级</option>
+                      ${(["urgent", "high", "medium", "low"] as TaskPriority[])
+                        .map(
+                          (p) => `<option value="${p}" ${priorityFilter === p ? "selected" : ""}>${escapeHtml(PRIORITY_META[p].label)}优先级</option>`
+                        )
+                        .join("")}
+                    </select>`
+                  : ""
+              }
               ${
                 tabScope === "tasks"
                   ? `<div class="seg" role="tablist" aria-label="视图切换">
@@ -282,7 +412,6 @@ function renderAll(): void {
     </div>
   `;
 
-  // Wire shell controls
   root.querySelector("#kw-toggle-sb")?.addEventListener("click", () => {
     sidebarCollapsed = !sidebarCollapsed;
     renderAll();
@@ -296,6 +425,15 @@ function renderAll(): void {
       await savePrefs({ active_project_id: pid });
       await refresh(pid);
     });
+  });
+
+  root.querySelector("#kw-sync-agy")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const next = await callAppTool<Snapshot>("kaneo_app_sync_agy", { project_id: snap?.active_project_id });
+    if (next) {
+      applySnapshot(next, true);
+      showToast(`已同步 ${next.sync_result?.discovered ?? next.projects.length} 个 Antigravity 项目`);
+    }
   });
 
   root.querySelector("#kw-new-proj")?.addEventListener("click", () => {
@@ -326,6 +464,8 @@ function renderAll(): void {
     });
   });
 
+  root.querySelector("#kw-scan-ws")?.addEventListener("click", () => openScanForActive());
+
   root.querySelector("#kw-ie-btn")?.addEventListener("click", () => {
     openImportExportModal(document.body, {
       activeProject: proj,
@@ -349,17 +489,20 @@ function renderAll(): void {
     });
   });
 
-  root.querySelector("#kw-refresh")?.addEventListener("click", () => void refresh(proj?.id));
+  root.querySelector("#kw-refresh")?.addEventListener("click", () => void refresh(snap?.active_project_id));
 
   const openCreateModal = (defaultStatus?: TaskStatus) => {
     if (!snap) return;
     openNewTaskModal(document.body, {
       today: snap.today,
+      projects: allMode ? snap.projects : undefined,
+      defaultProjectId: proj?.id || snap.projects[0]?.id,
       defaultStatus: defaultStatus || (tabScope === "backlog" ? "backlog" : "todo"),
       scheduleByDefault: viewMode === "gantt" && tabScope === "tasks",
       onCreate: async (payload) => {
         const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
           project_id: proj?.id,
+          return_project_id: snap?.active_project_id,
           ...payload,
         });
         if (next) {
@@ -403,17 +546,21 @@ function renderAll(): void {
 function renderContentOnly(): void {
   const content = root.querySelector<HTMLElement>("#kw-content");
   if (!content || !snap) return;
+  const allMode = isAllProjects();
   const proj = activeProject();
   const tasks = filteredTasks();
 
   const openCreateModal = (defaultStatus?: TaskStatus) => {
     openNewTaskModal(document.body, {
       today: snap!.today,
+      projects: allMode ? snap!.projects : undefined,
+      defaultProjectId: proj?.id || snap!.projects[0]?.id,
       defaultStatus: defaultStatus || "todo",
       scheduleByDefault: viewMode === "gantt",
       onCreate: async (payload) => {
         const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
           project_id: proj?.id,
+          return_project_id: snap?.active_project_id,
           ...payload,
         });
         if (next) {
@@ -424,6 +571,11 @@ function renderContentOnly(): void {
     });
   };
 
+  if (tabScope === "sessions") {
+    renderSessionsView(content);
+    return;
+  }
+
   if (tabScope === "backlog") {
     renderListView(content, {
       tasks,
@@ -431,7 +583,11 @@ function renderContentOnly(): void {
       onOpenTask: openDrawerFor,
       onQuickAdd: openCreateModal,
       onMoveToTodo: async (task) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", { task_id: task.id, status: "todo" });
+        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+          task_id: task.id,
+          status: "todo",
+          return_project_id: snap?.active_project_id,
+        });
         if (next) {
           applySnapshot(next, true);
           showToast(`已将 ${task.task_key} 移入待办`);
@@ -442,6 +598,7 @@ function renderContentOnly(): void {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
+          return_project_id: snap?.active_project_id,
         });
         if (next) {
           applySnapshot(next, true);
@@ -461,8 +618,9 @@ function renderContentOnly(): void {
       dayWidth,
       barStyle,
       showTaskRail: true,
-      railWidth: 264,
+      railWidth: allMode ? 286 : 264,
       showDependencies: true,
+      showProjectBadge: allMode,
       onShiftWindow: (delta) => {
         windowStart = addDays(windowStart, delta);
         renderContentOnly();
@@ -493,6 +651,7 @@ function renderContentOnly(): void {
           task_id: task.id,
           start_date: startDate,
           due_date: dueDate,
+          return_project_id: snap?.active_project_id,
         });
         if (next) {
           applySnapshot(next, true);
@@ -504,6 +663,7 @@ function renderContentOnly(): void {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
+          return_project_id: snap?.active_project_id,
         });
         if (next) {
           applySnapshot(next, true);
@@ -511,6 +671,14 @@ function renderContentOnly(): void {
         }
       },
       onCreateTask: () => openCreateModal("todo"),
+      onScanWorkspace: !allMode && proj?.workspace_path ? openScanForActive : undefined,
+      onOpenSessions:
+        (snap.conversations || []).length > 0
+          ? () => {
+              tabScope = "sessions";
+              renderAll();
+            }
+          : undefined,
     });
     if (!didInitialScroll) {
       didInitialScroll = true;
@@ -529,6 +697,7 @@ function renderContentOnly(): void {
         const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
           task_id: taskId,
           status: newStatus,
+          return_project_id: snap?.active_project_id,
         });
         if (next) applySnapshot(next, true);
       },
@@ -542,7 +711,11 @@ function renderContentOnly(): void {
     onOpenTask: openDrawerFor,
     onQuickAdd: openCreateModal,
     onMoveToTodo: async (task) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", { task_id: task.id, status: "todo" });
+      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        task_id: task.id,
+        status: "todo",
+        return_project_id: snap?.active_project_id,
+      });
       if (next) applySnapshot(next, true);
     },
     onScheduleToday: async (task) => {
@@ -550,6 +723,7 @@ function renderContentOnly(): void {
         task_id: task.id,
         start_date: snap!.today,
         due_date: addDays(snap!.today, 2),
+        return_project_id: snap?.active_project_id,
       });
       if (next) {
         applySnapshot(next, true);
@@ -559,7 +733,6 @@ function renderContentOnly(): void {
   });
 }
 
-// Register lifecycle handlers BEFORE connect()
 app.ontoolresult = (result) => {
   const payload = extractStructuredPayload<Snapshot>(result);
   if (payload && Array.isArray(payload.projects)) {
@@ -571,12 +744,11 @@ app.onhostcontextchanged = (ctx) => {
   applyThemeFromContext(ctx);
 };
 
-// Periodically refresh in case the Agent modified tasks via MCP tools
 window.setInterval(() => {
   if (!document.hidden && !openDrawerTaskId && snap) {
     void refresh(snap.active_project_id);
   }
-}, 5000);
+}, 6000);
 
 renderAll();
 await app.connect();

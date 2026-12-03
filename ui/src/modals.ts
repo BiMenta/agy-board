@@ -1,5 +1,5 @@
 import { ICONS } from "./icons.js";
-import type { Project, TaskPriority, TaskStatus } from "./types.js";
+import type { Project, ScannedTodo, TaskPriority, TaskStatus, WorkspaceScanResult } from "./types.js";
 import { ALL_STATUSES, PRIORITY_META, PROJECT_COLORS, STATUS_META } from "./types.js";
 import { addDays, copyText, downloadTextFile, escapeHtml, showToast } from "./utils.js";
 
@@ -57,8 +57,13 @@ export function openProjectModal(
             </div>
           </div>
           <div class="field">
-            <label for="pm-ws">关联本地工作区目录（可选，用于按目录自动分组与 Agent 匹配）</label>
+            <label for="pm-ws">关联本地工作区目录（可选，用于扫描待办与 Agent 匹配）</label>
             <input class="input" id="pm-ws" value="${escapeHtml(editing?.workspace_path || opts.defaultWorkspacePath || "")}" placeholder="例如：/Users/bi/Desktop/Bi_CV" />
+            ${
+              editing?.workspace_paths && editing.workspace_paths.length > 1
+                ? `<div style="font-size:11px;color:var(--k-muted)">Antigravity 共绑定 ${editing.workspace_paths.length} 个目录：${escapeHtml(editing.workspace_paths.join(" · "))}</div>`
+                : ""
+            }
           </div>
           <div class="field">
             <label>标识色</label>
@@ -143,6 +148,8 @@ export function openNewTaskModal(
   host: HTMLElement,
   opts: {
     today: string;
+    projects?: Project[];
+    defaultProjectId?: string;
     defaultStatus?: TaskStatus;
     scheduleByDefault?: boolean;
     onCreate: (payload: Record<string, unknown>) => Promise<void>;
@@ -165,6 +172,7 @@ export function openNewTaskModal(
   const defStatus = opts.defaultStatus || "todo";
   const defStart = opts.scheduleByDefault ? opts.today : "";
   const defDue = opts.scheduleByDefault ? addDays(opts.today, 3) : "";
+  const showProjectSelect = Boolean(opts.projects && opts.projects.length > 0);
 
   backdrop.innerHTML = `
     <div class="modal" role="dialog" aria-label="新建任务">
@@ -173,6 +181,21 @@ export function openNewTaskModal(
         <button type="button" class="btn btn-ghost btn-icon" id="nt-close">${ICONS.close}</button>
       </div>
       <div class="modal-body">
+        ${
+          showProjectSelect
+            ? `<div class="field">
+                <label for="nt-proj">归属项目</label>
+                <select class="select" id="nt-proj">
+                  ${opts.projects!
+                    .map(
+                      (p) =>
+                        `<option value="${escapeHtml(p.id)}" ${p.id === opts.defaultProjectId ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(p.key)})</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>`
+            : ""
+        }
         <div class="field">
           <label for="nt-title">任务标题 *</label>
           <input class="input" id="nt-title" placeholder="例如：实现登录鉴权接口" />
@@ -230,13 +253,14 @@ export function openNewTaskModal(
       showToast("请输入任务标题");
       return;
     }
+    const project_id = backdrop.querySelector<HTMLSelectElement>("#nt-proj")?.value || opts.defaultProjectId;
     const status = backdrop.querySelector<HTMLSelectElement>("#nt-status")?.value || "todo";
     const priority = backdrop.querySelector<HTMLSelectElement>("#nt-priority")?.value || "medium";
     const start_date = backdrop.querySelector<HTMLInputElement>("#nt-start")?.value || null;
     const due_date = backdrop.querySelector<HTMLInputElement>("#nt-due")?.value || null;
     const assignee = backdrop.querySelector<HTMLInputElement>("#nt-assignee")?.value.trim() || "";
     const description = backdrop.querySelector<HTMLTextAreaElement>("#nt-desc")?.value.trim() || "";
-    await opts.onCreate({ title, status, priority, start_date, due_date, assignee, description });
+    await opts.onCreate({ project_id, title, status, priority, start_date, due_date, assignee, description });
     close();
   };
 
@@ -252,6 +276,188 @@ export function openNewTaskModal(
   window.setTimeout(() => backdrop.querySelector<HTMLInputElement>("#nt-title")?.focus(), 20);
 }
 
+export function openWorkspaceScanModal(
+  host: HTMLElement,
+  opts: {
+    project: Project;
+    onScan: () => Promise<WorkspaceScanResult | null>;
+    onImport: (items: ScannedTodo[], scheduleUnscheduled: boolean) => Promise<void>;
+  }
+): void {
+  let loading = true;
+  let scanData: WorkspaceScanResult | null = null;
+  let errorMsg = "";
+  const selectedIndices = new Set<number>();
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const render = () => {
+    const foldersHtml = scanData
+      ? scanData.folders
+          .map(
+            (f) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 8px;border-radius:6px;background:var(--k-sidebar);border:1px solid var(--k-border-subtle)">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--k-mono)" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
+              <span class="meta-chip" style="color:${f.exists ? "var(--k-ok)" : "var(--k-danger)"}">${f.exists ? "已连接" : "未挂载"}</span>
+            </div>`
+          )
+          .join("")
+      : "";
+
+    const gitHtml =
+      scanData && scanData.git_repos.length
+        ? `<div class="field">
+            <label>Git 仓库状态</label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              ${scanData.git_repos
+                .map(
+                  (r) => `<span class="git-pill">${ICONS.gitBranch}<span>${escapeHtml(r.branch || "HEAD")}</span>${
+                    r.dirty_count ? `<span style="color:var(--k-warn)">${r.dirty_count} 变更</span>` : `<span style="color:var(--k-ok)">clean</span>`
+                  }</span>`
+                )
+                .join("")}
+            </div>
+            ${
+              scanData.git_repos[0].recent_commits.length
+                ? `<div style="display:flex;flex-direction:column;gap:3px;margin-top:4px;font-size:11.5px;color:var(--k-muted)">
+                    ${scanData.git_repos[0].recent_commits
+                      .slice(0, 4)
+                      .map(
+                        (c) =>
+                          `<div style="display:flex;gap:8px"><code style="color:var(--k-subtle)">${escapeHtml(c.hash)}</code><span>${escapeHtml(c.date)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--k-text-2)">${escapeHtml(c.subject)}</span></div>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>`
+        : "";
+
+    const todosHtml =
+      scanData && scanData.todos.length
+        ? `<div class="field">
+            <label>扫描到的 Markdown 待办 (${scanData.todos.length} 条，已选 ${selectedIndices.size} 条)</label>
+            <div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto">
+              ${scanData.todos
+                .map(
+                  (t, idx) => `<label class="scan-row ${t.already_imported ? "is-imported" : ""}">
+                    <input type="checkbox" data-scan-idx="${idx}" ${selectedIndices.has(idx) ? "checked" : ""} ${t.already_imported ? "disabled" : ""} />
+                    <div style="flex:1;min-width:0">
+                      <div style="font-weight:500">${escapeHtml(t.title)}</div>
+                      <div style="font-size:11px;color:var(--k-muted)">
+                        ${escapeHtml(t.relative_file)}:${t.line_no}
+                        ${t.done ? " · 已勾选完成" : ""}
+                        ${t.start_date ? ` · ${escapeHtml(t.start_date)}` : ""}
+                        ${t.already_imported ? " · 已存在于看板" : ""}
+                      </div>
+                    </div>
+                  </label>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : scanData
+          ? `<div style="padding:14px;border-radius:8px;background:var(--k-sidebar);font-size:12px;color:var(--k-muted);text-align:center">
+              暂未在项目顶层或 <code>docs/</code> Markdown 文档中发现 <code>- [ ]</code> 待办项。<br/>你也可以在「会话动态」把近期 Antigravity 会话一键转为甘特图任务，或在对话中直接让 Agent 帮你拆解排期。
+            </div>`
+          : "";
+
+    backdrop.innerHTML = `
+      <div class="modal" style="width:min(560px,96vw)" role="dialog" aria-label="扫描工作区待办">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:7px">
+            ${ICONS.scan}
+            <span>扫描工作区 · ${escapeHtml(opts.project.name)}</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-icon" id="ws-close">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          ${
+            loading
+              ? `<div style="padding:28px;text-align:center;color:var(--k-muted)">正在只读扫描项目工作区目录与 Markdown 待办...</div>`
+              : errorMsg
+                ? `<div style="color:var(--k-danger);font-size:12.5px">${escapeHtml(errorMsg)}</div>`
+                : `
+                  <div class="field">
+                    <label>绑定工作区目录</label>
+                    <div style="display:flex;flex-direction:column;gap:4px">${foldersHtml || `<span style="font-size:12px;color:var(--k-muted)">未绑定目录</span>`}</div>
+                  </div>
+                  ${gitHtml}
+                  ${todosHtml}
+                `
+          }
+        </div>
+        <div class="modal-foot" style="justify-content:space-between">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+            <input type="checkbox" id="ws-sched" checked />
+            <span>无日期项默认排期今天</span>
+          </label>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn" id="ws-cancel">关闭</button>
+            <button type="button" class="btn btn-primary" id="ws-import" ${selectedIndices.size === 0 ? "disabled" : ""}>
+              导入选中待办 (${selectedIndices.size})
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    backdrop.querySelector("#ws-close")?.addEventListener("click", close);
+    backdrop.querySelector("#ws-cancel")?.addEventListener("click", close);
+    backdrop.querySelectorAll<HTMLInputElement>("[data-scan-idx]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const idx = Number(cb.dataset.scanIdx);
+        if (cb.checked) selectedIndices.add(idx);
+        else selectedIndices.delete(idx);
+        const btn = backdrop.querySelector<HTMLButtonElement>("#ws-import");
+        if (btn) {
+          btn.disabled = selectedIndices.size === 0;
+          btn.textContent = `导入选中待办 (${selectedIndices.size})`;
+        }
+      });
+    });
+
+    backdrop.querySelector("#ws-import")?.addEventListener("click", async () => {
+      if (!scanData || selectedIndices.size === 0) return;
+      const sched = backdrop.querySelector<HTMLInputElement>("#ws-sched")?.checked ?? true;
+      const items = [...selectedIndices].map((i) => scanData!.todos[i]).filter(Boolean);
+      await opts.onImport(items, sched);
+      close();
+    });
+  };
+
+  host.append(backdrop);
+  render();
+  void opts
+    .onScan()
+    .then((res) => {
+      loading = false;
+      scanData = res;
+      if (res) {
+        res.todos.forEach((t, idx) => {
+          if (!t.already_imported) selectedIndices.add(idx);
+        });
+      }
+      render();
+    })
+    .catch((err) => {
+      loading = false;
+      errorMsg = err instanceof Error ? err.message : String(err);
+      render();
+    });
+}
+
 export function openImportExportModal(
   host: HTMLElement,
   opts: {
@@ -262,7 +468,7 @@ export function openImportExportModal(
 ): void {
   let tab: "export" | "import" = "export";
   let exportFormat: "json" | "markdown" = "markdown";
-  let onlyActive = true;
+  let onlyActive = Boolean(opts.activeProject);
   let exportPreview = "";
   let exportFilename = "kaneo-board-export.md";
 
@@ -309,10 +515,14 @@ export function openImportExportModal(
                     <button type="button" class="seg-btn ${exportFormat === "markdown" ? "is-active" : ""}" data-ie-fmt="markdown">Markdown + Mermaid 甘特图</button>
                     <button type="button" class="seg-btn ${exportFormat === "json" ? "is-active" : ""}" data-ie-fmt="json">JSON 完整备份</button>
                   </div>
-                  <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
-                    <input type="checkbox" id="ie-only-active" ${onlyActive ? "checked" : ""} />
-                    <span>仅当前项目</span>
-                  </label>
+                  ${
+                    opts.activeProject
+                      ? `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+                          <input type="checkbox" id="ie-only-active" ${onlyActive ? "checked" : ""} />
+                          <span>仅当前项目</span>
+                        </label>`
+                      : ""
+                  }
                 </div>
                 <textarea class="textarea" id="ie-out" style="min-height:220px;font-family:var(--k-mono);font-size:11.5px" readonly>${escapeHtml(exportPreview)}</textarea>
               `

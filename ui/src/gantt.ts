@@ -22,7 +22,9 @@ export interface GanttOptions {
   showTaskRail: boolean;
   railWidth: number;
   showDependencies: boolean;
+  showProjectBadge?: boolean;
   compact?: boolean;
+  emptyHint?: string;
   onShiftWindow: (deltaDays: number) => void;
   onSetWindowStart: (iso: string) => void;
   onJumpToday: () => void;
@@ -33,6 +35,8 @@ export interface GanttOptions {
   onUpdateDates: (task: Task, startDate: string, dueDate: string) => Promise<void>;
   onScheduleToday: (task: Task) => Promise<void>;
   onCreateTask: () => void;
+  onOpenSessions?: () => void;
+  onScanWorkspace?: () => void;
 }
 
 type DragKind = "move" | "start" | "end";
@@ -55,7 +59,9 @@ export function renderGanttView(container: HTMLElement, opts: GanttOptions): { s
     showTaskRail,
     railWidth,
     showDependencies,
+    showProjectBadge = false,
     compact = false,
+    emptyHint,
   } = opts;
 
   const scheduled = tasks
@@ -136,6 +142,11 @@ export function renderGanttView(container: HTMLElement, opts: GanttOptions): { s
             <div class="gantt-rail-meta">
               <span class="gantt-rail-status st-${task.status}">${escapeHtml(stMeta.en)}</span>
               <span class="gantt-rail-key">${escapeHtml(task.task_key)}</span>
+              ${
+                showProjectBadge && task.project_name
+                  ? `<span class="proj-pill"><span class="sb-dot" style="width:6px;height:6px;background:${escapeHtml(task.project_color || "#18181b")}"></span>${escapeHtml(task.project_name)}</span>`
+                  : ""
+              }
             </div>
             <div class="gantt-rail-title" title="${escapeHtml(task.title)}">${escapeHtml(task.title)}</div>
             ${
@@ -241,8 +252,12 @@ export function renderGanttView(container: HTMLElement, opts: GanttOptions): { s
     : `<div class="empty-state">
         ${ICONS.calendar}
         <h3>暂无已排期任务</h3>
-        <p>为任务设置开始或截止日期即可显示在甘特图时间线上，或在下方点击未排期任务快速排入今天。</p>
-        <button type="button" class="btn btn-primary" data-gantt-new-task>${ICONS.plus} 新建排期任务</button>
+        <p>${escapeHtml(emptyHint || "新建排期任务，或从「会话动态」/「扫描工作区待办」一键将 Antigravity 项目进度导入甘特图。")}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px">
+          <button type="button" class="btn btn-primary" data-gantt-new-task>${ICONS.plus} 新建排期任务</button>
+          ${opts.onScanWorkspace ? `<button type="button" class="btn" data-gantt-scan>${ICONS.scan} 扫描工作区待办</button>` : ""}
+          ${opts.onOpenSessions ? `<button type="button" class="btn" data-gantt-sessions>${ICONS.chat} 从会话导入</button>` : ""}
+        </div>
       </div>`;
 
   container.innerHTML = `
@@ -298,6 +313,8 @@ export function renderGanttView(container: HTMLElement, opts: GanttOptions): { s
   container.querySelector("[data-toggle-bar-style]")?.addEventListener("click", () => opts.onToggleBarStyle());
   container.querySelector("[data-toggle-rail]")?.addEventListener("click", () => opts.onToggleRail());
   container.querySelector("[data-gantt-new-task]")?.addEventListener("click", () => opts.onCreateTask());
+  container.querySelector("[data-gantt-scan]")?.addEventListener("click", () => opts.onScanWorkspace?.());
+  container.querySelector("[data-gantt-sessions]")?.addEventListener("click", () => opts.onOpenSessions?.());
   container.querySelectorAll<HTMLButtonElement>("[data-zoom]").forEach((btn) => {
     btn.addEventListener("click", () => opts.onChangeDayWidth(Number(btn.dataset.zoom || 44)));
   });

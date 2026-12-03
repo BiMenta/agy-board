@@ -1,12 +1,12 @@
 {
   "name": "kaneo-board",
   "displayName": "Kaneo 项目管理",
-  "version": "1.0.0",
-  "description": "Kaneo 风格本地项目管理插件：提供左侧栏全屏工作台与右侧辅助面板双入口，内置可拖拽改期的甘特图、看板、待办池清单、工作区自动关联、JSON/Markdown 导入导出以及 Agent MCP 联动。",
+  "version": "1.1.0",
+  "description": "深度结合 Antigravity 全部本地项目的 Kaneo 风格项目管理插件：自动同步 Antigravity 项目与活跃会话，提供全部项目总览甘特图、单项目甘特图/看板/待办池、工作区 Markdown 待办扫描、JSON/Markdown 导入导出与 Agent MCP 联动。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "打开当前工作区的项目甘特图",
-    "把当前项目的待办事项拆解并排期到甘特图",
+    "同步我的全部 Antigravity 项目并打开全局甘特图总览",
+    "扫描当前项目的 TODO 与 Git 状态，并把待办排期到甘特图",
     "导出当前项目进度为 Markdown 与 Mermaid 甘特图"
   ]
 }

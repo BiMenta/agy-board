@@ -1,4 +1,4 @@
-"""Local SQLite persistence store for the Antigravity Kaneo Board plugin."""
+"""Local SQLite persistence store + Antigravity project auto-sync for Kaneo Board."""
 
 from __future__ import annotations
 
@@ -13,6 +13,10 @@ import threading
 from typing import Any, Iterator
 import uuid
 
+from server.agy_sync import discover_agy_projects, load_agy_activity, scan_workspace_folders
+
+
+ALL_PROJECTS_ID = "__all__"
 
 VALID_STATUSES = ("backlog", "todo", "in_progress", "in_review", "done")
 VALID_PRIORITIES = ("urgent", "high", "medium", "low", "none")
@@ -40,6 +44,18 @@ DEFAULT_LABEL_PALETTE = [
     {"name": "Bug", "color": "#ef4444"},
     {"name": "调研", "color": "#f59e0b"},
     {"name": "文档", "color": "#10b981"},
+    {"name": "会话", "color": "#0891b2"},
+]
+
+AUTO_PROJECT_COLORS = [
+    "#18181b",
+    "#2563eb",
+    "#7c3aed",
+    "#059669",
+    "#d97706",
+    "#db2777",
+    "#0891b2",
+    "#dc2626",
 ]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -73,7 +89,6 @@ def _validate_date(raw: Any, field_name: str) -> str | None:
         s = s[:10]
     if not ISO_DATE_RE.match(s):
         raise ValueError(f"{field_name} must be in YYYY-MM-DD format, got {raw!r}.")
-    # Verify calendar validity
     date.fromisoformat(s)
     return s
 
@@ -83,9 +98,17 @@ def _sanitize_project_key(raw: str | None, fallback_name: str) -> str:
         letters = re.sub(r"[^A-Za-z0-9]", "", raw).upper()[:6]
         if len(letters) >= 2:
             return letters
-    ascii_letters = re.sub(r"[^A-Za-z0-9]", "", fallback_name).upper()[:4]
-    if len(ascii_letters) >= 2:
-        return ascii_letters
+    # Prefer English letters if present (e.g. "02_汇报PPT" -> "PPT", "Bi_CV" -> "BICV")
+    alpha_only = re.sub(r"[^A-Za-z]", "", fallback_name).upper()[:4]
+    if len(alpha_only) >= 2:
+        return alpha_only
+    # Leading number prefix (e.g. "03_综述与论文" -> "P03")
+    num_match = re.match(r"^(\d{1,3})", fallback_name.strip())
+    if num_match:
+        return f"P{num_match.group(1).zfill(2)}"
+    alnum = re.sub(r"[^A-Za-z0-9]", "", fallback_name).upper()[:4]
+    if len(alnum) >= 2:
+        return alnum
     return "PRJ"
 
 
@@ -156,9 +179,17 @@ def _normalize_str_list(raw: Any, max_len: int = 260) -> list[str]:
 
 
 class KaneoStore:
-    """Thread-safe local SQLite store for projects, tasks, and UI preferences."""
+    """Thread-safe local SQLite store with native Antigravity project synchronization."""
 
-    def __init__(self, data_dir: Path | str | None = None, seed_demo: bool = True) -> None:
+    def __init__(
+        self,
+        data_dir: Path | str | None = None,
+        *,
+        seed_demo: bool = True,
+        sync_agy: bool = True,
+        agy_config_dir: Path | str | None = None,
+        agy_data_dir: Path | str | None = None,
+    ) -> None:
         base = (
             Path(data_dir).expanduser()
             if data_dir is not None
@@ -167,8 +198,13 @@ class KaneoStore:
         base.mkdir(parents=True, exist_ok=True)
         self.data_dir = base
         self.db_path = base / "kaneo_board.db"
+        self.sync_agy = sync_agy
+        self.agy_config_dir = Path(agy_config_dir).expanduser() if agy_config_dir else None
+        self.agy_data_dir = Path(agy_data_dir).expanduser() if agy_data_dir else None
         self._lock = threading.RLock()
         self._init_db()
+        if self.sync_agy:
+            self.sync_antigravity_projects()
         if seed_demo:
             self._seed_if_empty()
 
@@ -197,6 +233,9 @@ class KaneoStore:
                     key TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
                     workspace_path TEXT NOT NULL DEFAULT '',
+                    workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+                    agy_project_id TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
                     color TEXT NOT NULL DEFAULT '#18181b',
                     next_task_number INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
@@ -219,6 +258,7 @@ class KaneoStore:
                     subtasks_json TEXT NOT NULL DEFAULT '[]',
                     blocked_by_json TEXT NOT NULL DEFAULT '[]',
                     linked_files_json TEXT NOT NULL DEFAULT '[]',
+                    linked_conversation_id TEXT NOT NULL DEFAULT '',
                     position REAL NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -234,6 +274,20 @@ class KaneoStore:
                 );
                 """
             )
+            # Safe additive migrations for existing DBs
+            proj_cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "workspace_paths_json" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN workspace_paths_json TEXT NOT NULL DEFAULT '[]'")
+            if "agy_project_id" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN agy_project_id TEXT NOT NULL DEFAULT ''")
+            if "source" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+
+            task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "linked_conversation_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN linked_conversation_id TEXT NOT NULL DEFAULT ''")
+
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_agy ON projects(agy_project_id)")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -266,11 +320,6 @@ class KaneoStore:
                 "due_date": d(-3),
                 "assignee": "Bi",
                 "labels": [{"name": "调研", "color": "#f59e0b"}],
-                "description": "梳理核心功能清单，确定第一阶段里程碑。",
-                "subtasks": [
-                    {"title": "收集核心场景需求", "done": True},
-                    {"title": "确认交互原型与排期", "done": True},
-                ],
             },
             {
                 "title": "核心架构与数据模型设计",
@@ -280,7 +329,6 @@ class KaneoStore:
                 "due_date": d(-1),
                 "assignee": "Bi",
                 "labels": [{"name": "后端", "color": "#8b5cf6"}],
-                "description": "设计本地 SQLite Schema 与工作区自动关联策略。",
             },
             {
                 "title": "开发交互式甘特图与看板视图",
@@ -289,11 +337,7 @@ class KaneoStore:
                 "start_date": d(-2),
                 "due_date": d(4),
                 "assignee": "Bi",
-                "labels": [
-                    {"name": "前端", "color": "#3b82f6"},
-                    {"name": "设计", "color": "#ec4899"},
-                ],
-                "description": "支持任务条整体拖拽、左右手柄调整起止日期、今日定位及明暗主题自适应。",
+                "labels": [{"name": "前端", "color": "#3b82f6"}, {"name": "设计", "color": "#ec4899"}],
                 "subtasks": [
                     {"title": "实现时间轴与今日定位", "done": True},
                     {"title": "实现拖拽与拉伸改期", "done": True},
@@ -308,7 +352,6 @@ class KaneoStore:
                 "due_date": d(5),
                 "assignee": "Agent",
                 "labels": [{"name": "后端", "color": "#8b5cf6"}],
-                "description": "允许对话中的 Agent 直接读取任务列表、更新排期，并支持从任务卡片一键派发。",
             },
             {
                 "title": "整理使用文档与导入导出测试",
@@ -318,20 +361,8 @@ class KaneoStore:
                 "due_date": d(8),
                 "assignee": "Bi",
                 "labels": [{"name": "文档", "color": "#10b981"}],
-                "description": "验证 JSON 与 Markdown 双向导入导出，检查边界日期排期。",
-            },
-            {
-                "title": "收集日常使用反馈并迭代",
-                "status": "backlog",
-                "priority": "low",
-                "start_date": d(9),
-                "due_date": d(14),
-                "assignee": "",
-                "labels": [{"name": "调研", "color": "#f59e0b"}],
-                "description": "记录后续高频需求，例如里程碑标记或自定义列。",
             },
         ]
-
         created_ids: list[str] = []
         for idx, item in enumerate(sample_tasks):
             t = self.create_task(
@@ -343,7 +374,6 @@ class KaneoStore:
                 due_date=item.get("due_date"),
                 assignee=item.get("assignee", ""),
                 labels=item.get("labels", []),
-                description=item.get("description", ""),
                 subtasks=item.get("subtasks", []),
                 blocked_by=[created_ids[1]] if idx == 2 and len(created_ids) > 1 else [],
             )
@@ -360,29 +390,152 @@ class KaneoStore:
         )
 
     # ------------------------------------------------------------------
+    # Antigravity Native Project Sync
+    # ------------------------------------------------------------------
+    def sync_antigravity_projects(self) -> dict[str, Any]:
+        """Synchronize all real Antigravity projects from ~/.gemini/config/projects/*.json."""
+        discovered = discover_agy_projects(self.agy_config_dir)
+        activity = load_agy_activity(self.agy_data_dir)
+        if not discovered:
+            return {
+                "discovered": 0,
+                "added": 0,
+                "updated": 0,
+                "active_agy_project_id": activity.get("active_agy_project_id", ""),
+            }
+
+        added = 0
+        updated = 0
+        now = _now_iso()
+
+        with self._lock, self._connect() as conn:
+            existing_rows = conn.execute("SELECT * FROM projects").fetchall()
+            by_agy_id = {r["agy_project_id"]: r for r in existing_rows if r["agy_project_id"]}
+            by_wp = {
+                _normalize_path(r["workspace_path"]): r
+                for r in existing_rows
+                if r["workspace_path"]
+            }
+            used_keys = {r["key"].upper() for r in existing_rows}
+
+            for idx, item in enumerate(discovered):
+                agy_id = item["agy_project_id"]
+                name = item["name"]
+                wp = _normalize_path(item["workspace_path"])
+                wps = [_normalize_path(p) for p in item["workspace_paths"] if _normalize_path(p)]
+                wps_json = json.dumps(wps, ensure_ascii=False)
+
+                existing = by_agy_id.get(agy_id) or (by_wp.get(wp) if wp else None)
+                if existing is not None:
+                    # Keep user's custom key/color/description, refresh name & folder bindings
+                    if (
+                        existing["name"] != name
+                        or existing["workspace_path"] != wp
+                        or existing["workspace_paths_json"] != wps_json
+                        or existing["agy_project_id"] != agy_id
+                        or existing["source"] != "antigravity"
+                    ):
+                        conn.execute(
+                            """
+                            UPDATE projects
+                            SET name = ?, workspace_path = ?, workspace_paths_json = ?,
+                                agy_project_id = ?, source = 'antigravity', updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (name[:120], wp, wps_json, agy_id, now, existing["id"]),
+                        )
+                        updated += 1
+                else:
+                    base_key = _sanitize_project_key(None, name)
+                    cand = base_key
+                    suffix = 2
+                    while cand.upper() in used_keys:
+                        cand = f"{base_key[:4]}{suffix}"
+                        suffix += 1
+                    used_keys.add(cand.upper())
+
+                    pid = f"agy_{agy_id[:12]}"
+                    color = AUTO_PROJECT_COLORS[(len(existing_rows) + added) % len(AUTO_PROJECT_COLORS)]
+                    conn.execute(
+                        """
+                        INSERT INTO projects (
+                            id, name, key, description, workspace_path, workspace_paths_json,
+                            agy_project_id, source, color, next_task_number, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'antigravity', ?, 1, ?, ?)
+                        """,
+                        (pid, name[:120], cand, "", wp, wps_json, agy_id, color, now, now),
+                    )
+                    added += 1
+
+            # If real Antigravity projects were synced and an untouched seed DEMO project exists, remove it cleanly
+            if added > 0:
+                demo_row = conn.execute(
+                    "SELECT id, created_at, updated_at, next_task_number FROM projects WHERE key = 'DEMO' AND name = '项目排期示例' AND source = 'manual'"
+                ).fetchone()
+                if demo_row and int(demo_row["next_task_number"]) <= 7:
+                    # Check if any task in DEMO was modified after creation
+                    edited = conn.execute(
+                        "SELECT COUNT(*) FROM tasks WHERE project_id = ? AND updated_at != created_at",
+                        (demo_row["id"],),
+                    ).fetchone()[0]
+                    if edited == 0:
+                        conn.execute("DELETE FROM projects WHERE id = ?", (demo_row["id"],))
+
+        return {
+            "discovered": len(discovered),
+            "added": added,
+            "updated": updated,
+            "active_agy_project_id": activity.get("active_agy_project_id", ""),
+        }
+
+    # ------------------------------------------------------------------
     # Row serializers
     # ------------------------------------------------------------------
     @staticmethod
-    def _row_to_project(row: sqlite3.Row, stats: dict[str, int] | None = None) -> dict[str, Any]:
+    def _row_to_project(
+        row: sqlite3.Row,
+        stats: dict[str, int] | None = None,
+        agy_act: dict[str, Any] | None = None,
+        active_agy_id: str = "",
+    ) -> dict[str, Any]:
         wp = row["workspace_path"] or ""
+        try:
+            wps = json.loads(row["workspace_paths_json"] or "[]")
+        except ValueError:
+            wps = []
+        if wp and wp not in wps:
+            wps = [wp, *wps]
+        agy_id = row["agy_project_id"] or ""
+        act = agy_act or {}
         return {
             "id": row["id"],
             "name": row["name"],
             "key": row["key"],
             "description": row["description"],
             "workspace_path": wp,
+            "workspace_paths": wps,
             "workspace_name": Path(wp).name if wp else "",
+            "exists_on_disk": Path(wp).exists() if wp else True,
+            "agy_project_id": agy_id,
+            "source": row["source"] or "manual",
             "color": row["color"],
             "next_task_number": row["next_task_number"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "conversation_count": int(act.get("conversation_count", 0)),
+            "running_count": int(act.get("running_count", 0)),
+            "last_active_at": str(act.get("last_active_at", "")),
+            "is_active_agy": bool(agy_id and active_agy_id and agy_id == active_agy_id),
             "stats": stats
             or {"total": 0, "done": 0, "in_progress": 0, "scheduled": 0, "backlog": 0},
         }
 
     @staticmethod
-    def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
-        return {
+    def _row_to_task(
+        row: sqlite3.Row,
+        project_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        base = {
             "id": row["id"],
             "project_id": row["project_id"],
             "number": row["number"],
@@ -398,10 +551,16 @@ class KaneoStore:
             "subtasks": json.loads(row["subtasks_json"] or "[]"),
             "blocked_by": json.loads(row["blocked_by_json"] or "[]"),
             "linked_files": json.loads(row["linked_files_json"] or "[]"),
+            "linked_conversation_id": row["linked_conversation_id"] or "",
             "position": float(row["position"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+        if project_meta:
+            base["project_name"] = project_meta.get("name", "")
+            base["project_key"] = project_meta.get("key", "")
+            base["project_color"] = project_meta.get("color", "#18181b")
+        return base
 
     # ------------------------------------------------------------------
     # Preferences
@@ -443,11 +602,7 @@ class KaneoStore:
     # ------------------------------------------------------------------
     def _project_stats_map(self, conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
         stats: dict[str, dict[str, int]] = {}
-        rows = conn.execute(
-            """
-            SELECT project_id, status, start_date, due_date FROM tasks
-            """
-        ).fetchall()
+        rows = conn.execute("SELECT project_id, status, start_date, due_date FROM tasks").fetchall()
         for r in rows:
             pid = r["project_id"]
             bucket = stats.setdefault(
@@ -464,18 +619,59 @@ class KaneoStore:
                 bucket["scheduled"] += 1
         return stats
 
-    def list_projects(self, workspace_path: str | None = None) -> list[dict[str, Any]]:
+    def list_projects(
+        self,
+        workspace_path: str | None = None,
+        *,
+        refresh_agy: bool = False,
+    ) -> list[dict[str, Any]]:
+        if refresh_agy and self.sync_agy:
+            self.sync_antigravity_projects()
+        activity = load_agy_activity(self.agy_data_dir) if self.sync_agy else {"active_agy_project_id": "", "by_project": {}}
+        by_agy = activity.get("by_project") or {}
+        active_agy_id = activity.get("active_agy_project_id") or ""
+
         norm_wp = _normalize_path(workspace_path)
         with self._lock, self._connect() as conn:
             stats_map = self._project_stats_map(conn)
-            rows = conn.execute(
-                "SELECT * FROM projects ORDER BY updated_at DESC, created_at ASC"
-            ).fetchall()
-        projects = [self._row_to_project(r, stats_map.get(r["id"])) for r in rows]
+            rows = conn.execute("SELECT * FROM projects").fetchall()
+
+        projects = [
+            self._row_to_project(
+                r,
+                stats_map.get(r["id"]),
+                by_agy.get(r["agy_project_id"]),
+                active_agy_id,
+            )
+            for r in rows
+        ]
+
         if norm_wp:
             for p in projects:
-                p["matches_workspace"] = self._workspace_matches(p["workspace_path"], norm_wp)
-            projects.sort(key=lambda p: (0 if p["matches_workspace"] else 1))
+                p["matches_workspace"] = any(
+                    self._workspace_matches(path, norm_wp) for path in p.get("workspace_paths") or []
+                )
+        projects.sort(
+            key=lambda p: (
+                0 if p.get("matches_workspace") else 1,
+                0 if p.get("is_active_agy") else 1,
+                0 if p.get("source") == "antigravity" else 1,
+                "" if not p.get("last_active_at") else "0",
+                # Reverse string sort via negative timestamp fallback below
+            )
+        )
+        # Secondary sort: latest Antigravity activity or project update first
+        projects.sort(
+            key=lambda p: p.get("last_active_at") or p.get("updated_at") or "",
+            reverse=True,
+        )
+        projects.sort(
+            key=lambda p: (
+                0 if p.get("matches_workspace") else 1,
+                0 if p.get("is_active_agy") else 1,
+                0 if p.get("source") == "antigravity" else 1,
+            )
+        )
         return projects
 
     @staticmethod
@@ -496,29 +692,44 @@ class KaneoStore:
         if not norm_wp:
             return None
         projects = self.list_projects()
-        # Exact match first
+        # Exact primary or secondary folder match first
         for p in projects:
-            if p["workspace_path"] and _normalize_path(p["workspace_path"]) == norm_wp:
-                return p
-        # Subpath / parent match second
+            for path in p.get("workspace_paths") or []:
+                if _normalize_path(path) == norm_wp:
+                    return p
+        # Subpath match second (prefer deepest / most specific matching folder)
+        best: tuple[int, dict[str, Any]] | None = None
         for p in projects:
-            if self._workspace_matches(p["workspace_path"], norm_wp):
-                return p
-        return None
+            for path in p.get("workspace_paths") or []:
+                if self._workspace_matches(path, norm_wp):
+                    score = len(_normalize_path(path))
+                    if best is None or score > best[0]:
+                        best = (score, p)
+        return best[1] if best else None
 
     def get_project(self, project_id_or_key: str) -> dict[str, Any] | None:
-        needle = project_id_or_key.strip()
-        if not needle:
+        needle = (project_id_or_key or "").strip()
+        if not needle or needle == ALL_PROJECTS_ID:
             return None
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM projects WHERE id = ? OR UPPER(key) = UPPER(?) OR LOWER(name) = LOWER(?) LIMIT 1",
-                (needle, needle, needle),
+                """
+                SELECT * FROM projects
+                WHERE id = ? OR agy_project_id = ? OR UPPER(key) = UPPER(?) OR LOWER(name) = LOWER(?)
+                LIMIT 1
+                """,
+                (needle, needle, needle, needle),
             ).fetchone()
             if not row:
                 return None
             stats_map = self._project_stats_map(conn)
-            return self._row_to_project(row, stats_map.get(row["id"]))
+        activity = load_agy_activity(self.agy_data_dir) if self.sync_agy else {"active_agy_project_id": "", "by_project": {}}
+        return self._row_to_project(
+            row,
+            stats_map.get(row["id"]),
+            (activity.get("by_project") or {}).get(row["agy_project_id"]),
+            activity.get("active_agy_project_id") or "",
+        )
 
     def create_project(
         self,
@@ -533,15 +744,12 @@ class KaneoStore:
             raise ValueError("Project name cannot be empty.")
         clean_key = _sanitize_project_key(key, clean_name)
         norm_wp = _normalize_path(workspace_path)
+        wps_json = json.dumps([norm_wp] if norm_wp else [], ensure_ascii=False)
         now = _now_iso()
         pid = f"proj_{uuid.uuid4().hex[:10]}"
 
         with self._lock, self._connect() as conn:
-            # Ensure unique key by appending suffix if needed
-            existing = {
-                r["key"].upper()
-                for r in conn.execute("SELECT key FROM projects").fetchall()
-            }
+            existing = {r["key"].upper() for r in conn.execute("SELECT key FROM projects").fetchall()}
             candidate = clean_key
             suffix = 2
             while candidate.upper() in existing:
@@ -551,10 +759,22 @@ class KaneoStore:
 
             conn.execute(
                 """
-                INSERT INTO projects (id, name, key, description, workspace_path, color, next_task_number, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                INSERT INTO projects (
+                    id, name, key, description, workspace_path, workspace_paths_json,
+                    agy_project_id, source, color, next_task_number, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '', 'manual', ?, 1, ?, ?)
                 """,
-                (pid, clean_name[:120], clean_key, (description or "").strip()[:1000], norm_wp, (color or "#18181b")[:24], now, now),
+                (
+                    pid,
+                    clean_name[:120],
+                    clean_key,
+                    (description or "").strip()[:1000],
+                    norm_wp,
+                    wps_json,
+                    (color or "#18181b")[:24],
+                    now,
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
         return self._row_to_project(row)
@@ -579,26 +799,38 @@ class KaneoStore:
             new_key = row["key"] if key is None else _sanitize_project_key(key, new_name)
             new_desc = row["description"] if description is None else description.strip()[:1000]
             new_wp = row["workspace_path"] if workspace_path is None else _normalize_path(workspace_path)
+            try:
+                old_wps = json.loads(row["workspace_paths_json"] or "[]")
+            except ValueError:
+                old_wps = []
+            if workspace_path is not None:
+                new_wps = [new_wp] if new_wp else []
+            else:
+                new_wps = old_wps or ([new_wp] if new_wp else [])
             new_color = row["color"] if color is None else (color.strip()[:24] or "#18181b")
             now = _now_iso()
             conn.execute(
                 """
                 UPDATE projects
-                SET name = ?, key = ?, description = ?, workspace_path = ?, color = ?, updated_at = ?
+                SET name = ?, key = ?, description = ?, workspace_path = ?,
+                    workspace_paths_json = ?, color = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_name[:120], new_key, new_desc, new_wp, new_color, now, project_id),
+                (
+                    new_name[:120],
+                    new_key,
+                    new_desc,
+                    new_wp,
+                    json.dumps(new_wps, ensure_ascii=False),
+                    new_color,
+                    now,
+                    project_id,
+                ),
             )
-            # Update task keys if project key changed
             if new_key != row["key"]:
-                tasks = conn.execute(
-                    "SELECT id, number FROM tasks WHERE project_id = ?", (project_id,)
-                ).fetchall()
+                tasks = conn.execute("SELECT id, number FROM tasks WHERE project_id = ?", (project_id,)).fetchall()
                 for t in tasks:
-                    conn.execute(
-                        "UPDATE tasks SET task_key = ? WHERE id = ?",
-                        (f"{new_key}-{t['number']}", t["id"]),
-                    )
+                    conn.execute("UPDATE tasks SET task_key = ? WHERE id = ?", (f"{new_key}-{t['number']}", t["id"]))
             updated = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             stats_map = self._project_stats_map(conn)
         return self._row_to_project(updated, stats_map.get(project_id))
@@ -615,8 +847,12 @@ class KaneoStore:
         self,
         project_id: str | None = None,
         workspace_path: str | None = None,
+        *,
         auto_create_for_workspace: bool = False,
+        prefer_active_agy: bool = False,
     ) -> str | None:
+        if project_id == ALL_PROJECTS_ID:
+            return ALL_PROJECTS_ID
         if project_id:
             proj = self.get_project(project_id)
             if proj:
@@ -630,11 +866,23 @@ class KaneoStore:
                 folder = Path(norm_wp).name or "Workspace"
                 created = self.create_project(name=folder, workspace_path=norm_wp)
                 return created["id"]
+
+        projects = self.list_projects()
+        if prefer_active_agy:
+            active_agy = next((p for p in projects if p.get("is_active_agy")), None)
+            if active_agy:
+                return active_agy["id"]
+
         prefs = self.get_preferences()
         pref_pid = prefs.get("active_project_id")
+        if pref_pid == ALL_PROJECTS_ID:
+            return ALL_PROJECTS_ID
         if pref_pid and self.get_project(pref_pid):
             return pref_pid
-        projects = self.list_projects()
+
+        active_agy = next((p for p in projects if p.get("is_active_agy")), None)
+        if active_agy:
+            return active_agy["id"]
         return projects[0]["id"] if projects else None
 
     # ------------------------------------------------------------------
@@ -652,8 +900,10 @@ class KaneoStore:
         scheduled_only: bool = False,
         include_backlog: bool = True,
     ) -> list[dict[str, Any]]:
-        resolved_pid = project_id
-        if project_id:
+        resolved_pid: str | None = None
+        if project_id == ALL_PROJECTS_ID:
+            resolved_pid = None
+        elif project_id:
             proj = self.get_project(project_id)
             resolved_pid = proj["id"] if proj else project_id
         elif workspace_path:
@@ -683,16 +933,14 @@ class KaneoStore:
         sql += " ORDER BY position ASC, created_at ASC"
 
         with self._lock, self._connect() as conn:
+            proj_rows = conn.execute("SELECT id, name, key, color FROM projects").fetchall()
+            proj_meta = {r["id"]: dict(r) for r in proj_rows}
             rows = conn.execute(sql, params).fetchall()
-        tasks = [self._row_to_task(r) for r in rows]
+        tasks = [self._row_to_task(r, proj_meta.get(r["project_id"])) for r in rows]
 
         if label:
             needle = label.strip().lower()
-            tasks = [
-                t
-                for t in tasks
-                if any(lbl.get("name", "").lower() == needle for lbl in t["labels"])
-            ]
+            tasks = [t for t in tasks if any(lbl.get("name", "").lower() == needle for lbl in t["labels"])]
         if query:
             q = query.strip().lower()
             tasks = [
@@ -702,6 +950,7 @@ class KaneoStore:
                 or q in t["task_key"].lower()
                 or q in t["description"].lower()
                 or q in t["assignee"].lower()
+                or q in str(t.get("project_name", "")).lower()
                 or any(q in lbl.get("name", "").lower() for lbl in t["labels"])
             ]
         return tasks
@@ -715,7 +964,12 @@ class KaneoStore:
                 "SELECT * FROM tasks WHERE id = ? OR UPPER(task_key) = UPPER(?) LIMIT 1",
                 (needle, needle),
             ).fetchone()
-        return self._row_to_task(row) if row else None
+            if not row:
+                return None
+            prow = conn.execute(
+                "SELECT id, name, key, color FROM projects WHERE id = ?", (row["project_id"],)
+            ).fetchone()
+        return self._row_to_task(row, dict(prow) if prow else None)
 
     def create_task(
         self,
@@ -733,6 +987,7 @@ class KaneoStore:
         subtasks: list[Any] | None = None,
         blocked_by: list[str] | None = None,
         linked_files: list[str] | None = None,
+        linked_conversation_id: str = "",
     ) -> dict[str, Any]:
         clean_title = title.strip()
         if not clean_title:
@@ -746,14 +1001,20 @@ class KaneoStore:
         if s_date and d_date and s_date > d_date:
             s_date, d_date = d_date, s_date
 
+        target_pid = None if project_id == ALL_PROJECTS_ID else project_id
         resolved_pid = self.resolve_project_id(
-            project_id=project_id,
+            project_id=target_pid,
             workspace_path=workspace_path,
             auto_create_for_workspace=bool(workspace_path),
+            prefer_active_agy=target_pid is None and not workspace_path,
         )
-        if not resolved_pid:
-            created_proj = self.create_project(name="默认项目", key="PRJ")
-            resolved_pid = created_proj["id"]
+        if not resolved_pid or resolved_pid == ALL_PROJECTS_ID:
+            projects = self.list_projects()
+            if projects:
+                resolved_pid = projects[0]["id"]
+            else:
+                created_proj = self.create_project(name="默认项目", key="PRJ")
+                resolved_pid = created_proj["id"]
 
         norm_labels = _normalize_labels(labels)
         norm_subtasks = _normalize_subtasks(subtasks)
@@ -764,7 +1025,8 @@ class KaneoStore:
 
         with self._lock, self._connect() as conn:
             proj = conn.execute(
-                "SELECT key, next_task_number FROM projects WHERE id = ?", (resolved_pid,)
+                "SELECT id, name, key, color, next_task_number FROM projects WHERE id = ?",
+                (resolved_pid,),
             ).fetchone()
             if not proj:
                 raise ValueError(f"Project not found: {resolved_pid}")
@@ -786,8 +1048,8 @@ class KaneoStore:
                     id, project_id, number, task_key, title, description,
                     status, priority, start_date, due_date, assignee,
                     labels_json, subtasks_json, blocked_by_json, linked_files_json,
-                    position, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    linked_conversation_id, position, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -805,13 +1067,14 @@ class KaneoStore:
                     json.dumps(norm_subtasks, ensure_ascii=False),
                     json.dumps(norm_blocked, ensure_ascii=False),
                     json.dumps(norm_files, ensure_ascii=False),
+                    (linked_conversation_id or "").strip()[:120],
                     position,
                     now,
                     now,
                 ),
             )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
-        return self._row_to_task(row)
+        return self._row_to_task(row, dict(proj))
 
     def update_task(self, task_id_or_key: str, patch: dict[str, Any]) -> dict[str, Any]:
         existing = self.get_task(task_id_or_key)
@@ -905,12 +1168,12 @@ class KaneoStore:
                     existing["id"],
                 ),
             )
-            conn.execute(
-                "UPDATE projects SET updated_at = ? WHERE id = ?",
-                (now, existing["project_id"]),
-            )
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, existing["project_id"]))
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (existing["id"],)).fetchone()
-        return self._row_to_task(row)
+            prow = conn.execute(
+                "SELECT id, name, key, color FROM projects WHERE id = ?", (existing["project_id"],)
+            ).fetchone()
+        return self._row_to_task(row, dict(prow) if prow else None)
 
     def delete_task(self, task_id_or_key: str) -> dict[str, Any]:
         existing = self.get_task(task_id_or_key)
@@ -935,21 +1198,121 @@ class KaneoStore:
                     raise ValueError(f"Invalid status: {status}")
                 if status is not None and pos is not None:
                     conn.execute(
-                        "UPDATE tasks SET status = ?, position = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-                        (status, float(pos), now, tid, project_id),
+                        "UPDATE tasks SET status = ?, position = ?, updated_at = ? WHERE id = ?",
+                        (status, float(pos), now, tid),
                     )
                 elif pos is not None:
                     conn.execute(
-                        "UPDATE tasks SET position = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-                        (float(pos), now, tid, project_id),
+                        "UPDATE tasks SET position = ?, updated_at = ? WHERE id = ?",
+                        (float(pos), now, tid),
                     )
                 elif status is not None:
                     conn.execute(
-                        "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-                        (status, now, tid, project_id),
+                        "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+                        (status, now, tid),
                     )
-            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            if project_id != ALL_PROJECTS_ID:
+                conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
         return self.list_tasks(project_id=project_id)
+
+    # ------------------------------------------------------------------
+    # Antigravity Conversation -> Task & Workspace TODO Scan
+    # ------------------------------------------------------------------
+    def import_conversation_as_task(
+        self,
+        *,
+        project_id: str,
+        conversation_id: str,
+        title: str,
+        conv_date: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        cid = conversation_id.strip()
+        if not cid:
+            raise ValueError("conversation_id cannot be empty.")
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM tasks WHERE linked_conversation_id = ? LIMIT 1", (cid,)
+            ).fetchone()
+            if existing:
+                prow = conn.execute(
+                    "SELECT id, name, key, color FROM projects WHERE id = ?", (existing["project_id"],)
+                ).fetchone()
+                return self._row_to_task(existing, dict(prow) if prow else None)
+
+        start = _validate_date(conv_date, "conv_date") if conv_date else date.today().isoformat()
+        due = (date.fromisoformat(start) + timedelta(days=2)).isoformat() if start else None
+        st = status if status in VALID_STATUSES else "in_progress"
+        return self.create_task(
+            project_id=project_id,
+            title=title.strip() or "Antigravity 会话任务",
+            description=f"由 Antigravity 会话 `{cid}` 转换生成。",
+            status=st,
+            priority="medium",
+            start_date=start,
+            due_date=due,
+            assignee="Agent",
+            labels=[{"name": "会话", "color": "#0891b2"}],
+            linked_conversation_id=cid,
+        )
+
+    def scan_project_workspace(self, project_id: str) -> dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project not found: {project_id}")
+        wps = proj.get("workspace_paths") or ([proj["workspace_path"]] if proj["workspace_path"] else [])
+        scan = scan_workspace_folders(wps)
+        existing_titles = {t["title"].strip().lower() for t in self.list_tasks(project_id=proj["id"])}
+        for item in scan["todos"]:
+            item["already_imported"] = item["title"].strip().lower() in existing_titles
+        scan["project_id"] = proj["id"]
+        scan["project_name"] = proj["name"]
+        return scan
+
+    def import_workspace_todos(
+        self,
+        project_id: str,
+        items: list[dict[str, Any]],
+        *,
+        schedule_unscheduled: bool = True,
+    ) -> dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project not found: {project_id}")
+        existing_titles = {t["title"].strip().lower() for t in self.list_tasks(project_id=proj["id"])}
+        today_iso = date.today().isoformat()
+        created: list[dict[str, Any]] = []
+        skipped = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title or title.lower() in existing_titles:
+                skipped += 1
+                continue
+            existing_titles.add(title.lower())
+            s_date = item.get("start_date")
+            d_date = item.get("due_date")
+            if schedule_unscheduled and not s_date and not d_date:
+                s_date = today_iso
+                d_date = (date.today() + timedelta(days=2)).isoformat()
+            src_file = str(item.get("source_file") or "").strip()
+            rel_file = str(item.get("relative_file") or "").strip()
+            line_no = item.get("line_no")
+            desc = f"来源：`{rel_file}:{line_no}`" if rel_file and line_no else ""
+            task = self.create_task(
+                project_id=proj["id"],
+                title=title,
+                description=desc,
+                status="done" if item.get("done") else "todo",
+                priority="medium",
+                start_date=s_date,
+                due_date=d_date,
+                linked_files=[src_file] if src_file else [],
+            )
+            created.append(task)
+        return {"imported": len(created), "skipped": skipped, "tasks": created}
 
     # ------------------------------------------------------------------
     # Full UI Snapshot
@@ -959,28 +1322,96 @@ class KaneoStore:
         project_id: str | None = None,
         workspace_path: str | None = None,
         view: str | None = None,
+        *,
+        prefer_active_agy: bool = False,
     ) -> dict[str, Any]:
+        if self.sync_agy:
+            self.sync_antigravity_projects()
+
         projects = self.list_projects(workspace_path=workspace_path)
         prefs = self.get_preferences()
-        active_id = self.resolve_project_id(project_id=project_id, workspace_path=workspace_path)
+        active_id = self.resolve_project_id(
+            project_id=project_id,
+            workspace_path=workspace_path,
+            prefer_active_agy=prefer_active_agy,
+        )
         if active_id and active_id != prefs.get("active_project_id") and (project_id or workspace_path):
             prefs = self.set_preferences({"active_project_id": active_id})
 
         tasks = self.list_tasks(project_id=active_id) if active_id else []
-        # Collect unique labels across active project + palette
-        seen_labels: dict[str, dict[str, str]] = {
-            lbl["name"].lower(): lbl for lbl in DEFAULT_LABEL_PALETTE
-        }
+
+        # Collect conversations for active project (or all projects in portfolio mode)
+        activity = load_agy_activity(self.agy_data_dir) if self.sync_agy else {"active_agy_project_id": "", "by_project": {}}
+        by_agy = activity.get("by_project") or {}
+        agy_to_proj = {p["agy_project_id"]: p for p in projects if p.get("agy_project_id")}
+
+        with self._lock, self._connect() as conn:
+            linked_map = {
+                r["linked_conversation_id"]: {"task_id": r["id"], "task_key": r["task_key"]}
+                for r in conn.execute(
+                    "SELECT id, task_key, linked_conversation_id FROM tasks WHERE linked_conversation_id != ''"
+                ).fetchall()
+            }
+
+        conversations: list[dict[str, Any]] = []
+        if active_id == ALL_PROJECTS_ID:
+            for agy_id, bucket in by_agy.items():
+                proj_obj = agy_to_proj.get(agy_id)
+                if not proj_obj:
+                    continue
+                for conv in (bucket.get("recent_conversations") or [])[:5]:
+                    link = linked_map.get(conv["conversation_id"])
+                    conversations.append(
+                        {
+                            **conv,
+                            "project_id": proj_obj["id"],
+                            "project_name": proj_obj["name"],
+                            "project_color": proj_obj["color"],
+                            "linked_task_id": link["task_id"] if link else "",
+                            "linked_task_key": link["task_key"] if link else "",
+                        }
+                    )
+            conversations.sort(key=lambda c: c.get("last_modified_time", ""), reverse=True)
+            conversations = conversations[:30]
+        else:
+            active_proj = next((p for p in projects if p["id"] == active_id), None)
+            if active_proj and active_proj.get("agy_project_id"):
+                bucket = by_agy.get(active_proj["agy_project_id"]) or {}
+                for conv in bucket.get("recent_conversations") or []:
+                    link = linked_map.get(conv["conversation_id"])
+                    conversations.append(
+                        {
+                            **conv,
+                            "project_id": active_proj["id"],
+                            "project_name": active_proj["name"],
+                            "project_color": active_proj["color"],
+                            "linked_task_id": link["task_id"] if link else "",
+                            "linked_task_key": link["task_key"] if link else "",
+                        }
+                    )
+
+        seen_labels: dict[str, dict[str, str]] = {lbl["name"].lower(): lbl for lbl in DEFAULT_LABEL_PALETTE}
         for t in tasks:
             for lbl in t["labels"]:
                 seen_labels.setdefault(lbl["name"].lower(), lbl)
 
+        total_stats = {
+            "total": sum(p["stats"]["total"] for p in projects),
+            "done": sum(p["stats"]["done"] for p in projects),
+            "in_progress": sum(p["stats"]["in_progress"] for p in projects),
+            "scheduled": sum(p["stats"]["scheduled"] for p in projects),
+            "backlog": sum(p["stats"]["backlog"] for p in projects),
+        }
+
         return {
             "projects": projects,
+            "total_stats": total_stats,
             "active_project_id": active_id or "",
+            "active_agy_project_id": activity.get("active_agy_project_id", ""),
             "requested_workspace_path": _normalize_path(workspace_path),
             "requested_view": view or "",
             "tasks": tasks,
+            "conversations": conversations,
             "label_palette": list(seen_labels.values()),
             "preferences": prefs,
             "today": date.today().isoformat(),
@@ -990,15 +1421,11 @@ class KaneoStore:
     # ------------------------------------------------------------------
     # Export & Import (JSON and Markdown)
     # ------------------------------------------------------------------
-    def export_data(
-        self,
-        fmt: str = "json",
-        project_id: str | None = None,
-    ) -> dict[str, Any]:
+    def export_data(self, fmt: str = "json", project_id: str | None = None) -> dict[str, Any]:
         fmt_clean = (fmt or "json").strip().lower()
         if fmt_clean not in {"json", "markdown", "md"}:
             raise ValueError("format must be 'json' or 'markdown'.")
-        if project_id:
+        if project_id and project_id != ALL_PROJECTS_ID:
             proj = self.get_project(project_id)
             if not proj:
                 raise ValueError(f"Project not found: {project_id}")
@@ -1006,9 +1433,7 @@ class KaneoStore:
         else:
             projects = self.list_projects()
 
-        bundle_projects = []
-        for p in projects:
-            bundle_projects.append({**p, "tasks": self.list_tasks(project_id=p["id"])})
+        bundle_projects = [{**p, "tasks": self.list_tasks(project_id=p["id"])} for p in projects]
 
         if fmt_clean == "json":
             payload = {
@@ -1022,7 +1447,6 @@ class KaneoStore:
                 "content": json.dumps(payload, indent=2, ensure_ascii=False),
             }
 
-        # Markdown export (Task Table + Mermaid Gantt + Backlog Checklist)
         lines: list[str] = []
         for p in bundle_projects:
             lines.append(f"# {p['name']} ({p['key']})")
@@ -1090,7 +1514,7 @@ class KaneoStore:
 
         imported_projects = 0
         imported_tasks = 0
-        last_project_id = target_project_id
+        last_project_id = target_project_id if target_project_id != ALL_PROJECTS_ID else None
 
         if detected == "json":
             data = json.loads(raw)
@@ -1104,8 +1528,8 @@ class KaneoStore:
                 raise ValueError("Unsupported JSON structure for import.")
 
             for p_entry in project_entries:
-                if target_project_id and len(project_entries) == 1 and not p_entry.get("create_new"):
-                    pid = self.resolve_project_id(project_id=target_project_id)
+                if last_project_id and len(project_entries) == 1 and not p_entry.get("create_new"):
+                    pid = self.resolve_project_id(project_id=last_project_id)
                 else:
                     proj = self.create_project(
                         name=str(p_entry.get("name") or "导入项目"),
@@ -1146,9 +1570,8 @@ class KaneoStore:
                 "active_project_id": last_project_id or "",
             }
 
-        # Markdown import: parses `- [ ] Task (YYYY-MM-DD ~ YYYY-MM-DD)` or `- [x] Task`
-        pid = self.resolve_project_id(project_id=target_project_id)
-        if not pid:
+        pid = self.resolve_project_id(project_id=last_project_id)
+        if not pid or pid == ALL_PROJECTS_ID:
             proj = self.create_project(name="Markdown 导入项目", key="IMP")
             pid = proj["id"]
             imported_projects += 1

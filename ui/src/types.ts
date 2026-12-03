@@ -3,7 +3,7 @@ export const ALL_PROJECTS_ID = "__all__";
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
 export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
 export type ViewMode = "gantt" | "board" | "list";
-export type TabScope = "tasks" | "backlog" | "sessions";
+export type TabScope = "tasks" | "backlog" | "sessions" | "swarms";
 
 export interface LabelItem {
   name: string;
@@ -43,6 +43,8 @@ export interface Project {
   running_count: number;
   last_active_at: string;
   is_active_agy: boolean;
+  swarm_count?: number;
+  active_swarm_count?: number;
   stats: ProjectStats;
   matches_workspace?: boolean;
 }
@@ -67,6 +69,8 @@ export interface Task {
   blocked_by: string[];
   linked_files: string[];
   linked_conversation_id: string;
+  linked_swarm_id?: string;
+  linked_workstream_id?: string;
   position: number;
   created_at: string;
   updated_at: string;
@@ -121,6 +125,66 @@ export interface Preferences {
   [key: string]: unknown;
 }
 
+export interface SwarmMember {
+  name: string;
+  conversation_id: string;
+  model: string;
+  role: string;
+  state: "working" | "waiting" | "killed";
+  killed: boolean;
+  unread: number;
+}
+
+export interface SwarmWorkstream {
+  id: string;
+  title: string;
+  owners: string[];
+  state: "queued" | "active" | "blocked" | "review" | "done" | "failed";
+  note: string;
+  linked_task_id?: string;
+  linked_task_key?: string;
+}
+
+export interface SwarmAttention {
+  id: string;
+  kind: string;
+  severity: "high" | "med" | "low";
+  title: string;
+  why: string;
+}
+
+export interface SwarmViewData {
+  headline: string;
+  as_of_seq: number;
+  updated_at: string;
+  phase: { label: string; index: number; total: number } | null;
+  workstreams: SwarmWorkstream[];
+  attention: SwarmAttention[];
+  milestones: { id: string; text: string }[];
+  risks: { id: string; text: string }[];
+}
+
+export interface SwarmItem {
+  swarm_id: string;
+  title: string;
+  agy_project_id: string;
+  workspace_paths: string[];
+  project_id: string;
+  project_name: string;
+  project_color: string;
+  status: "active" | "waiting" | "completed";
+  date: string;
+  updated_at: string;
+  members: SwarmMember[];
+  worker_count: number;
+  working_count: number;
+  head_seq: number;
+  post_count: number;
+  recent_posts: { seq: number; agent: string; text: string; time: string }[];
+  view: SwarmViewData | null;
+  synced_task_count: number;
+}
+
 export interface Snapshot {
   projects: Project[];
   total_stats: ProjectStats;
@@ -130,6 +194,7 @@ export interface Snapshot {
   requested_view?: string;
   tasks: Task[];
   conversations: ConversationItem[];
+  swarms: SwarmItem[];
   label_palette: LabelItem[];
   preferences: Preferences;
   today: string;
@@ -138,6 +203,7 @@ export interface Snapshot {
   saved_project?: Project;
   sync_result?: { discovered: number; added: number; updated: number };
   import_result?: { imported: number; skipped: number };
+  swarm_sync_result?: { swarm_id: string; created: number; updated: number };
 }
 
 export const BOARD_STATUSES: TaskStatus[] = ["todo", "in_progress", "in_review", "done"];

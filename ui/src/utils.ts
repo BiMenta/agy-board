@@ -200,6 +200,67 @@ export function buildAgentPrompt(task: Task, project: Project | null): string {
   return lines.join("\n");
 }
 
+export function buildSwarmDispatchPrompt(
+  tasks: Task[],
+  projectsById: Map<string, Project>,
+  mode: "parallel" | "parallel_review" = "parallel_review",
+  includeSlashCommand = true
+): string {
+  const uniqueProjects = new Map<string, Project>();
+  for (const t of tasks) {
+    const p = projectsById.get(t.project_id);
+    if (p) uniqueProjects.set(p.id, p);
+  }
+  const projSummary = [...uniqueProjects.values()]
+    .map((p) => `${p.name} (${p.key}${p.workspace_path ? `, 工作区: \`${p.workspace_path}\`` : ""})`)
+    .join("；");
+
+  const header = includeSlashCommand
+    ? `/swarm 请组建多智能体团队并行推进以下 ${tasks.length} 项项目管理看板任务：`
+    : `请使用 Swarm 多智能体团队并行推进以下 ${tasks.length} 项项目管理看板任务：`;
+
+  const lines: string[] = [header];
+  if (projSummary) lines.push(`- 关联项目：${projSummary}`);
+  lines.push(
+    mode === "parallel_review"
+      ? `- 团队编排建议：按模块/任务拆分为多个并行 Worker（写代码成员使用 \`workspace: "share"\` 隔离），并安排 1 名独立审校/验收 Worker 复核。`
+      : `- 团队编排建议：按任务独立分片给并行 Worker 同步推进，写代码成员使用 \`workspace: "share"\` 避免文件冲突。`
+  );
+  lines.push("", "### 待执行任务清单");
+
+  const keyById = new Map(tasks.map((t) => [t.id, t.task_key]));
+  for (const t of tasks) {
+    const dateInfo = t.start_date || t.due_date ? ` | 排期 ${t.start_date || "?"} → ${t.due_date || "?"}` : "";
+    lines.push(
+      `- **${t.task_key}** [${PRIORITY_META[t.priority].label}优先级 / ${STATUS_META[t.status].label}] ${t.title}${dateInfo}`
+    );
+    if (t.description) {
+      lines.push(`  - 说明：${t.description.replace(/\s+/g, " ").slice(0, 220)}`);
+    }
+    if (t.blocked_by.length) {
+      const deps = t.blocked_by.map((id) => keyById.get(id) || id).join(", ");
+      lines.push(`  - 前置依赖：需等待 ${deps} 完成`);
+    }
+    if (t.subtasks.length) {
+      const todoSubs = t.subtasks.filter((s) => !s.done).map((s) => s.title);
+      if (todoSubs.length) lines.push(`  - 待完成子任务：${todoSubs.join("；")}`);
+    }
+    if (t.linked_files.length) {
+      lines.push(`  - 关联文件：${t.linked_files.map((f) => `\`${f}\``).join(", ")}`);
+    }
+  }
+
+  lines.push(
+    "",
+    "### 与 Kaneo 甘特图看板的实时回写规范（请转告所有 Worker）",
+    "1. Worker 开始执行某项任务时，立即调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"in_progress\", assignee=\"@<worker名>\")`；",
+    "2. Worker 提交成果待验收时，调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"in_review\")`；",
+    "3. Coordinator 合并并通过验收后，调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"done\")`，最后调用 `kaneo_open_panel()` 刷新右侧甘特图面板。"
+  );
+
+  return lines.join("\n");
+}
+
 export async function openFileInAuxPane(app: App, filePath: string): Promise<boolean> {
   const clean = filePath.trim();
   if (!clean) return false;

@@ -1,8 +1,12 @@
 # Kaneo 项目管理插件协作规则
 
-本插件提供名为 `kaneo-board_board` 的本地项目管理 MCP 服务，自动只读同步 `~/.gemini/config/projects/` 中的全部 Antigravity 项目与会话活跃状态。
+本插件提供名为 `kaneo-board_board` 的本地项目管理 MCP 服务，自动只读同步 `~/.gemini/config/projects/` 中的全部 Antigravity 项目、会话活跃状态以及原生 Swarm 多智能体团队进度。
 
-当用户要求查看/打开项目甘特图、同步所有项目、扫描项目待办、排期、更新进度或导出项目计划时：
-1. **自动匹配当前 Antigravity 项目**：调用 `kaneo_open_panel`、`kaneo_open_workspace`、`kaneo_list_tasks`、`kaneo_create_task` 或 `kaneo_scan_workspace` 时，如用户未指定项目，优先传入当前工作区路径 `workspace_path` 以精确命中对应项目；要查看跨项目全局排期时传入 `project_id="__all__"`。
-2. **用甘特图驱动右侧面板**：在对话中批量新增任务、扫描导入待办或调整排期后，顺手调用 `kaneo_open_panel(workspace_path=...)` 刷新右侧「项目甘特图」辅助面板。
+当用户要求查看/打开项目甘特图、同步所有项目、扫描项目待办、排期、更新进度、联动 Swarm 或导出项目计划时：
+1. **自动匹配当前 Antigravity 项目**：调用 `kaneo_open_panel`、`kaneo_open_workspace`、`kaneo_list_tasks`、`kaneo_create_task`、`kaneo_scan_workspace` 或 `kaneo_list_swarms` 时，如用户未指定项目，优先传入当前工作区路径 `workspace_path` 以精确命中对应项目；查看跨项目全局排期时传入 `project_id="__all__"`。
+2. **用甘特图驱动右侧面板**：在对话中批量新增任务、扫描导入待办、同步 Swarm 或调整排期后，顺手调用 `kaneo_open_panel(workspace_path=...)` 刷新右侧「项目甘特图」辅助面板。
 3. **完成任务及时回写**：若用户是从任务卡片点击「交给当前对话处理」派发任务，执行完毕后使用 `kaneo_update_task(task_id="<KEY>", status="in_review")`（或 `done`）同步进度。
+4. **Swarm 多智能体实时回写约定**：当在 `/swarm` 会话中处理带有看板任务编号（如 `BICV-3`、`PRJ-12`）的工作项时：
+   - Worker 认领并开始执行时，调用 `kaneo_update_task(task_id="<KEY>", status="in_progress", assignee="@<worker名>")`；
+   - Worker 提交产出待审核时，调用 `kaneo_update_task(task_id="<KEY>", status="in_review")`；
+   - Coordinator 合并验收完成后，调用 `kaneo_update_task(task_id="<KEY>", status="done")`，也可调用 `kaneo_sync_swarm(swarm_id="...")` 把 Swarm 的 `workstreams` 同步回甘特图。

@@ -1,12 +1,12 @@
 {
   "name": "kaneo-board",
   "displayName": "Kaneo 项目管理",
-  "version": "1.1.0",
-  "description": "深度结合 Antigravity 全部本地项目的 Kaneo 风格项目管理插件：自动同步 Antigravity 项目与活跃会话，提供全部项目总览甘特图、单项目甘特图/看板/待办池、工作区 Markdown 待办扫描、JSON/Markdown 导入导出与 Agent MCP 联动。",
+  "version": "1.2.0",
+  "description": "深度结合 Antigravity 全部项目与原生 Swarm 多智能体的 Kaneo 风格项目管理插件：自动同步项目、会话与 Swarm 进度，提供全局甘特图、看板、待办池、工作区扫描、Swarm 双向联动与 JSON/Markdown 导入导出。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "同步我的全部 Antigravity 项目并打开全局甘特图总览",
-    "扫描当前项目的 TODO 与 Git 状态，并把待办排期到甘特图",
-    "导出当前项目进度为 Markdown 与 Mermaid 甘特图"
+    "查看各项目的原生 Swarm 运行状态并同步到甘特图",
+    "扫描当前项目的 TODO 与 Git 状态，并把待办排期到甘特图"
   ]
 }

@@ -3,6 +3,7 @@ import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
 import { openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import type { ConversationItem, Project, Snapshot, Task, TaskStatus, WorkspaceScanResult } from "./types.js";
 import { ALL_PROJECTS_ID, ALL_STATUSES, STATUS_META } from "./types.js";
@@ -25,7 +26,7 @@ document.head.append(styleEl);
 const root = document.getElementById("app") as HTMLDivElement;
 const app = new App({ name: "项目甘特图 · Kaneo", version: "1.1.0" }, {});
 
-type AuxTab = "gantt" | "list" | "sessions";
+type AuxTab = "gantt" | "list" | "sessions" | "swarms";
 
 let snap: Snapshot | null = null;
 let auxTab: AuxTab = "gantt";
@@ -61,7 +62,12 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
   if (next.preferences?.bar_style === "status" || next.preferences?.bar_style === "kaneo") {
     barStyle = next.preferences.bar_style;
   }
-  if (next.requested_view === "gantt" || next.requested_view === "list" || next.requested_view === "sessions") {
+  if (
+    next.requested_view === "gantt" ||
+    next.requested_view === "list" ||
+    next.requested_view === "sessions" ||
+    next.requested_view === "swarms"
+  ) {
     auxTab = next.requested_view;
   }
   renderAll();
@@ -342,12 +348,13 @@ function renderAll(): void {
   const allMode = isAllProjects();
   const proj = activeProject();
   const convCount = (snap.conversations || []).length;
+  const swarmCount = (snap.swarms || []).length;
 
   root.innerHTML = `
     <div class="aux-shell">
       <header class="aux-header">
         <div style="display:flex;align-items:center;gap:4px;min-width:0;flex:1">
-          <select class="filter-select" id="ka-proj" style="max-width:168px;font-weight:600">
+          <select class="filter-select" id="ka-proj" style="max-width:152px;font-weight:600">
             <option value="${ALL_PROJECTS_ID}" ${allMode ? "selected" : ""}>全部项目总览 (${snap.total_stats.total})</option>
             ${snap.projects
               .map(
@@ -356,6 +363,7 @@ function renderAll(): void {
               )
               .join("")}
           </select>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-dispatch-swarm" title="多选任务派发给 Swarm 团队">${ICONS.swarm}</button>
           ${
             !allMode && proj?.workspace_path
               ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-scan" title="扫描工作区待办">${ICONS.scan}</button>`
@@ -369,6 +377,7 @@ function renderAll(): void {
             <button type="button" class="seg-btn ${auxTab === "gantt" ? "is-active" : ""}" data-ka-view="gantt">甘特</button>
             <button type="button" class="seg-btn ${auxTab === "list" ? "is-active" : ""}" data-ka-view="list">任务</button>
             <button type="button" class="seg-btn ${auxTab === "sessions" ? "is-active" : ""}" data-ka-view="sessions">会话${convCount ? `(${convCount})` : ""}</button>
+            <button type="button" class="seg-btn ${auxTab === "swarms" ? "is-active" : ""}" data-ka-view="swarms">Swarm${swarmCount ? `(${swarmCount})` : ""}</button>
           </div>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-refresh" title="刷新同步">${ICONS.refresh}</button>
         </div>
@@ -391,6 +400,9 @@ function renderAll(): void {
   });
 
   root.querySelector("#ka-scan")?.addEventListener("click", () => openScanForActive());
+  root.querySelector("#ka-dispatch-swarm")?.addEventListener("click", () => {
+    if (snap) openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
+  });
 
   root.querySelector("#ka-new-proj")?.addEventListener("click", () => {
     openProjectModal(document.body, {
@@ -516,6 +528,28 @@ function renderAll(): void {
       didInitialScroll = true;
       window.requestAnimationFrame(() => api.scrollToDate(snap!.today));
     }
+  } else if (auxTab === "swarms") {
+    renderSwarmView(content, {
+      swarms: snap.swarms || [],
+      showProjectBadge: allMode,
+      compact: true,
+      onSyncSwarm: async (sw) => {
+        const next = await callAppTool<Snapshot>("kaneo_app_sync_swarm", {
+          swarm_id: sw.swarm_id,
+          project_id: sw.project_id || proj?.id,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          const sr = next.swarm_sync_result;
+          showToast(sr ? `已同步 Swarm：新建 ${sr.created}，更新 ${sr.updated}` : "已同步 Swarm");
+        }
+      },
+      onOpenTask: openDrawerFor,
+      onOpenDispatch: () => {
+        if (snap) openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
+      },
+    });
   } else if (auxTab === "sessions") {
     renderCompactSessions(content);
   } else {

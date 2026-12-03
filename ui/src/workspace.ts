@@ -5,6 +5,7 @@ import { renderGanttView } from "./gantt.js";
 import { ICONS } from "./icons.js";
 import { renderListView } from "./list.js";
 import { openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import type {
   ConversationItem,
@@ -92,6 +93,7 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
   if (next.requested_view) {
     if (next.requested_view === "backlog") tabScope = "backlog";
     else if (next.requested_view === "sessions") tabScope = "sessions";
+    else if (next.requested_view === "swarms") tabScope = "swarms";
     else if (next.requested_view === "gantt" || next.requested_view === "board" || next.requested_view === "list") {
       tabScope = "tasks";
       viewMode = next.requested_view;
@@ -130,6 +132,7 @@ function renderSidebarProjects(): string {
     return `<button type="button" class="sb-item ${isAct ? "is-active" : ""}" data-select-proj="${escapeHtml(p.id)}" title="${escapeHtml(tipParts.join(" · "))}">
       ${p.is_active_agy ? `<span class="live-dot" title="当前 Antigravity 活跃项目"></span>` : `<span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>`}
       <span class="sb-item-name">${escapeHtml(p.name)}</span>
+      ${p.active_swarm_count ? `<span class="swarm-badge" title="${p.active_swarm_count} 个运行中 Swarm">Swarm</span>` : ""}
       ${!p.exists_on_disk ? `<span class="offline-tag">离线</span>` : ""}
       <span class="sb-item-count">${p.stats.done}/${p.stats.total}</span>
     </button>`;
@@ -301,6 +304,7 @@ function renderAll(): void {
   const nonBacklogCount = tasks.filter((t) => t.status !== "backlog").length;
   const backlogCount = tasks.filter((t) => t.status === "backlog").length;
   const convCount = (snap.conversations || []).length;
+  const swarmCount = (snap.swarms || []).length;
 
   root.innerHTML = `
     <div class="shell">
@@ -346,6 +350,7 @@ function renderAll(): void {
             </div>
 
             <div class="topbar-right">
+              <button type="button" class="btn btn-sm" id="kw-dispatch-swarm" title="勾选任务一键生成 /swarm 多智能体编排指令">${ICONS.swarm}<span>派发 Swarm</span></button>
               ${
                 !allMode && proj?.workspace_path
                   ? `<button type="button" class="btn btn-sm" id="kw-scan-ws" title="扫描工作区 Markdown 待办与 Git 状态">${ICONS.scan}<span>扫描待办</span></button>`
@@ -367,19 +372,22 @@ function renderAll(): void {
                 <button type="button" class="seg-btn ${tabScope === "tasks" ? "is-active" : ""}" data-scope="tasks">任务</button>
                 <button type="button" class="seg-btn ${tabScope === "backlog" ? "is-active" : ""}" data-scope="backlog">待办池${backlogCount ? ` (${backlogCount})` : ""}</button>
                 <button type="button" class="seg-btn ${tabScope === "sessions" ? "is-active" : ""}" data-scope="sessions">${ICONS.chat}<span>会话动态${convCount ? ` (${convCount})` : ""}</span></button>
+                <button type="button" class="seg-btn ${tabScope === "swarms" ? "is-active" : ""}" data-scope="swarms">${ICONS.swarm}<span>Swarm${swarmCount ? ` (${swarmCount})` : ""}</span></button>
               </div>
               <span class="task-count-pill">${
-                tabScope === "sessions"
-                  ? `${convCount} 条 Antigravity 会话`
-                  : tabScope === "backlog"
-                    ? `${backlogCount} 项待办池任务`
-                    : `${nonBacklogCount} 项任务`
+                tabScope === "swarms"
+                  ? `${swarmCount} 个 Swarm 团队`
+                  : tabScope === "sessions"
+                    ? `${convCount} 条 Antigravity 会话`
+                    : tabScope === "backlog"
+                      ? `${backlogCount} 项待办池任务`
+                      : `${nonBacklogCount} 项任务`
               }</span>
             </div>
 
             <div class="subbar-right">
               ${
-                tabScope !== "sessions"
+                tabScope !== "sessions" && tabScope !== "swarms"
                   ? `<div class="search-box">
                       ${ICONS.search}
                       <input id="kw-search" value="${escapeHtml(searchQuery)}" placeholder="搜索任务/项目/标签..." />
@@ -465,6 +473,10 @@ function renderAll(): void {
   });
 
   root.querySelector("#kw-scan-ws")?.addEventListener("click", () => openScanForActive());
+  root.querySelector("#kw-dispatch-swarm")?.addEventListener("click", () => {
+    if (!snap) return;
+    openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
+  });
 
   root.querySelector("#kw-ie-btn")?.addEventListener("click", () => {
     openImportExportModal(document.body, {
@@ -570,6 +582,30 @@ function renderContentOnly(): void {
       },
     });
   };
+
+  if (tabScope === "swarms") {
+    renderSwarmView(content, {
+      swarms: snap.swarms || [],
+      showProjectBadge: allMode,
+      onSyncSwarm: async (sw) => {
+        const next = await callAppTool<Snapshot>("kaneo_app_sync_swarm", {
+          swarm_id: sw.swarm_id,
+          project_id: sw.project_id || proj?.id,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          const sr = next.swarm_sync_result;
+          showToast(sr ? `已同步 Swarm：新建 ${sr.created}，更新 ${sr.updated} 项任务` : "已同步 Swarm 到甘特图");
+        }
+      },
+      onOpenTask: openDrawerFor,
+      onOpenDispatch: () => {
+        if (snap) openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
+      },
+    });
+    return;
+  }
 
   if (tabScope === "sessions") {
     renderSessionsView(content);

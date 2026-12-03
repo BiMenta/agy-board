@@ -14,6 +14,7 @@ from typing import Any, Iterator
 import uuid
 
 from server.agy_sync import discover_agy_projects, load_agy_activity, scan_workspace_folders
+from server.swarm_sync import discover_swarms
 
 
 ALL_PROJECTS_ID = "__all__"
@@ -45,6 +46,8 @@ DEFAULT_LABEL_PALETTE = [
     {"name": "调研", "color": "#f59e0b"},
     {"name": "文档", "color": "#10b981"},
     {"name": "会话", "color": "#0891b2"},
+    {"name": "Swarm", "color": "#6366f1"},
+    {"name": "阻塞", "color": "#dc2626"},
 ]
 
 AUTO_PROJECT_COLORS = [
@@ -259,6 +262,8 @@ class KaneoStore:
                     blocked_by_json TEXT NOT NULL DEFAULT '[]',
                     linked_files_json TEXT NOT NULL DEFAULT '[]',
                     linked_conversation_id TEXT NOT NULL DEFAULT '',
+                    linked_swarm_id TEXT NOT NULL DEFAULT '',
+                    linked_workstream_id TEXT NOT NULL DEFAULT '',
                     position REAL NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -286,8 +291,13 @@ class KaneoStore:
             task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "linked_conversation_id" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN linked_conversation_id TEXT NOT NULL DEFAULT ''")
+            if "linked_swarm_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN linked_swarm_id TEXT NOT NULL DEFAULT ''")
+            if "linked_workstream_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN linked_workstream_id TEXT NOT NULL DEFAULT ''")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_agy ON projects(agy_project_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_swarm ON tasks(linked_swarm_id)")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -552,6 +562,8 @@ class KaneoStore:
             "blocked_by": json.loads(row["blocked_by_json"] or "[]"),
             "linked_files": json.loads(row["linked_files_json"] or "[]"),
             "linked_conversation_id": row["linked_conversation_id"] or "",
+            "linked_swarm_id": row["linked_swarm_id"] or "",
+            "linked_workstream_id": row["linked_workstream_id"] or "",
             "position": float(row["position"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -988,6 +1000,8 @@ class KaneoStore:
         blocked_by: list[str] | None = None,
         linked_files: list[str] | None = None,
         linked_conversation_id: str = "",
+        linked_swarm_id: str = "",
+        linked_workstream_id: str = "",
     ) -> dict[str, Any]:
         clean_title = title.strip()
         if not clean_title:
@@ -1048,8 +1062,9 @@ class KaneoStore:
                     id, project_id, number, task_key, title, description,
                     status, priority, start_date, due_date, assignee,
                     labels_json, subtasks_json, blocked_by_json, linked_files_json,
-                    linked_conversation_id, position, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    linked_conversation_id, linked_swarm_id, linked_workstream_id,
+                    position, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -1068,6 +1083,8 @@ class KaneoStore:
                     json.dumps(norm_blocked, ensure_ascii=False),
                     json.dumps(norm_files, ensure_ascii=False),
                     (linked_conversation_id or "").strip()[:120],
+                    (linked_swarm_id or "").strip()[:120],
+                    (linked_workstream_id or "").strip()[:120],
                     position,
                     now,
                     now,
@@ -1315,6 +1332,238 @@ class KaneoStore:
         return {"imported": len(created), "skipped": skipped, "tasks": created}
 
     # ------------------------------------------------------------------
+    # Native Antigravity Swarm Discovery & Sync
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _map_workstream_to_task_state(ws_state: str) -> tuple[str, str, list[dict[str, str]]]:
+        st = (ws_state or "queued").lower()
+        labels: list[dict[str, str]] = [{"name": "Swarm", "color": "#6366f1"}]
+        if st == "active":
+            return ("in_progress", "high", labels)
+        if st == "review":
+            return ("in_review", "high", labels)
+        if st == "done":
+            return ("done", "medium", labels)
+        if st == "blocked":
+            labels.append({"name": "阻塞", "color": "#dc2626"})
+            return ("todo", "urgent", labels)
+        if st == "failed":
+            labels.append({"name": "Bug", "color": "#ef4444"})
+            return ("in_review", "urgent", labels)
+        return ("todo", "medium", labels)
+
+    def _enrich_swarms(self, projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.sync_agy:
+            return []
+        raw_swarms = discover_swarms(self.agy_data_dir)
+        if not raw_swarms:
+            return []
+
+        by_agy = {p["agy_project_id"]: p for p in projects if p.get("agy_project_id")}
+
+        with self._lock, self._connect() as conn:
+            swarm_task_rows = conn.execute(
+                "SELECT id, task_key, linked_swarm_id, linked_workstream_id FROM tasks WHERE linked_swarm_id != ''"
+            ).fetchall()
+
+        task_links: dict[tuple[str, str], dict[str, str]] = {}
+        swarm_counts: dict[str, int] = {}
+        for r in swarm_task_rows:
+            sid = r["linked_swarm_id"]
+            wid = r["linked_workstream_id"]
+            swarm_counts[sid] = swarm_counts.get(sid, 0) + 1
+            if wid:
+                task_links[(sid, wid)] = {"task_id": r["id"], "task_key": r["task_key"]}
+
+        enriched: list[dict[str, Any]] = []
+        for sw in raw_swarms:
+            matched_proj: dict[str, Any] | None = None
+            if sw.get("agy_project_id"):
+                matched_proj = by_agy.get(sw["agy_project_id"])
+            if matched_proj is None and sw.get("workspace_paths"):
+                for wp in sw["workspace_paths"]:
+                    for p in projects:
+                        if any(self._workspace_matches(pw, wp) for pw in (p.get("workspace_paths") or [])):
+                            matched_proj = p
+                            break
+                    if matched_proj:
+                        break
+
+            view = sw.get("view")
+            if isinstance(view, dict) and isinstance(view.get("workstreams"), list):
+                ws_enriched = []
+                for ws in view["workstreams"]:
+                    link = task_links.get((sw["swarm_id"], f"ws:{ws['id']}"))
+                    ws_enriched.append(
+                        {
+                            **ws,
+                            "linked_task_id": link["task_id"] if link else "",
+                            "linked_task_key": link["task_key"] if link else "",
+                        }
+                    )
+                view = {**view, "workstreams": ws_enriched}
+
+            enriched.append(
+                {
+                    **sw,
+                    "view": view,
+                    "project_id": matched_proj["id"] if matched_proj else "",
+                    "project_name": matched_proj["name"] if matched_proj else "未归属项目",
+                    "project_color": matched_proj["color"] if matched_proj else "#6366f1",
+                    "synced_task_count": swarm_counts.get(sw["swarm_id"], 0),
+                }
+            )
+        return enriched
+
+    def list_swarms(
+        self,
+        project_id: str | None = None,
+        workspace_path: str | None = None,
+    ) -> list[dict[str, Any]]:
+        projects = self.list_projects(workspace_path=workspace_path)
+        all_swarms = self._enrich_swarms(projects)
+        if not project_id or project_id == ALL_PROJECTS_ID:
+            if workspace_path:
+                matched = self.find_project_for_workspace(workspace_path)
+                if matched:
+                    return [s for s in all_swarms if s["project_id"] == matched["id"]]
+            return all_swarms
+        proj = self.get_project(project_id)
+        target_id = proj["id"] if proj else project_id
+        return [s for s in all_swarms if s["project_id"] == target_id]
+
+    def sync_swarm_to_tasks(
+        self,
+        swarm_id: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        sid = swarm_id.strip()
+        if not sid:
+            raise ValueError("swarm_id cannot be empty.")
+        projects = self.list_projects()
+        all_swarms = self._enrich_swarms(projects)
+        swarm = next((s for s in all_swarms if s["swarm_id"] == sid), None)
+        if not swarm:
+            raise ValueError(f"Swarm not found: {sid}")
+
+        explicit_pid = None if (not project_id or project_id == ALL_PROJECTS_ID) else project_id
+        target_pid = self.resolve_project_id(
+            project_id=explicit_pid or swarm.get("project_id") or None,
+            prefer_active_agy=True,
+        )
+        if not target_pid or target_pid == ALL_PROJECTS_ID:
+            target_pid = projects[0]["id"] if projects else self.create_project(name="Swarm 项目", key="SWM")["id"]
+
+        with self._lock, self._connect() as conn:
+            existing_rows = conn.execute(
+                "SELECT id, linked_workstream_id, labels_json FROM tasks WHERE linked_swarm_id = ?",
+                (sid,),
+            ).fetchall()
+        existing_by_ref = {r["linked_workstream_id"]: r["id"] for r in existing_rows if r["linked_workstream_id"]}
+
+        base_date = swarm.get("date") or date.today().isoformat()
+        try:
+            due_default = (date.fromisoformat(base_date) + timedelta(days=2)).isoformat()
+        except ValueError:
+            base_date = date.today().isoformat()
+            due_default = (date.today() + timedelta(days=2)).isoformat()
+
+        items_to_sync: list[dict[str, Any]] = []
+        view = swarm.get("view")
+        if isinstance(view, dict) and view.get("workstreams"):
+            for ws in view["workstreams"]:
+                st, pr, lbls = self._map_workstream_to_task_state(ws.get("state", "queued"))
+                note = ws.get("note") or ""
+                desc_parts = [f"来自 Swarm「{swarm['title']}」(`{sid[:8]}`)"]
+                if note:
+                    desc_parts.append(note)
+                items_to_sync.append(
+                    {
+                        "ref_id": f"ws:{ws['id']}",
+                        "title": ws["title"],
+                        "status": st,
+                        "priority": pr,
+                        "assignee": ", ".join(ws.get("owners") or []),
+                        "description": "\n\n".join(desc_parts),
+                        "labels": lbls,
+                    }
+                )
+        else:
+            workers = [m for m in (swarm.get("members") or []) if m.get("role") == "worker"]
+            if workers:
+                for m in workers:
+                    m_state = m.get("state", "waiting")
+                    st = "done" if m_state == "killed" else ("in_progress" if m_state == "working" else "in_review")
+                    items_to_sync.append(
+                        {
+                            "ref_id": f"member:{m['name']}",
+                            "title": f"[{swarm['title']}] @{m['name']}",
+                            "status": st,
+                            "priority": "high" if m_state == "working" else "medium",
+                            "assignee": m["name"],
+                            "description": f"Swarm Worker `{m['name']}` ({m.get('model') or 'default'})，会话 `{m.get('conversation_id') or sid}`。",
+                            "labels": [{"name": "Swarm", "color": "#6366f1"}],
+                        }
+                    )
+            else:
+                sw_st = "done" if swarm["status"] == "completed" else "in_progress"
+                items_to_sync.append(
+                    {
+                        "ref_id": "swarm:root",
+                        "title": swarm["title"],
+                        "status": sw_st,
+                        "priority": "high",
+                        "assignee": "coordinator",
+                        "description": f"Swarm 协作任务（coordinator 会话 `{sid}`）。",
+                        "labels": [{"name": "Swarm", "color": "#6366f1"}],
+                    }
+                )
+
+        created = 0
+        updated = 0
+        affected: list[dict[str, Any]] = []
+        for item in items_to_sync:
+            existing_tid = existing_by_ref.get(item["ref_id"])
+            if existing_tid:
+                task = self.update_task(
+                    existing_tid,
+                    {
+                        "title": item["title"],
+                        "status": item["status"],
+                        "priority": item["priority"],
+                        "assignee": item["assignee"],
+                        "description": item["description"],
+                        "labels": item["labels"],
+                    },
+                )
+                updated += 1
+            else:
+                task = self.create_task(
+                    project_id=target_pid,
+                    title=item["title"],
+                    description=item["description"],
+                    status=item["status"],
+                    priority=item["priority"],
+                    start_date=base_date,
+                    due_date=due_default,
+                    assignee=item["assignee"],
+                    labels=item["labels"],
+                    linked_conversation_id=sid,
+                    linked_swarm_id=sid,
+                    linked_workstream_id=item["ref_id"],
+                )
+                created += 1
+            affected.append(task)
+
+        return {
+            "swarm_id": sid,
+            "project_id": target_pid,
+            "created": created,
+            "updated": updated,
+            "tasks": affected,
+        }
+
+    # ------------------------------------------------------------------
     # Full UI Snapshot
     # ------------------------------------------------------------------
     def get_snapshot(
@@ -1329,6 +1578,16 @@ class KaneoStore:
             self.sync_antigravity_projects()
 
         projects = self.list_projects(workspace_path=workspace_path)
+        all_swarms = self._enrich_swarms(projects)
+        swarms_by_proj: dict[str, list[dict[str, Any]]] = {}
+        for sw in all_swarms:
+            if sw["project_id"]:
+                swarms_by_proj.setdefault(sw["project_id"], []).append(sw)
+        for p in projects:
+            p_sw = swarms_by_proj.get(p["id"], [])
+            p["swarm_count"] = len(p_sw)
+            p["active_swarm_count"] = sum(1 for s in p_sw if s["status"] == "active")
+
         prefs = self.get_preferences()
         active_id = self.resolve_project_id(
             project_id=project_id,
@@ -1339,6 +1598,11 @@ class KaneoStore:
             prefs = self.set_preferences({"active_project_id": active_id})
 
         tasks = self.list_tasks(project_id=active_id) if active_id else []
+        scoped_swarms = (
+            all_swarms
+            if active_id == ALL_PROJECTS_ID
+            else [s for s in all_swarms if s["project_id"] == active_id or not s["project_id"]]
+        )
 
         # Collect conversations for active project (or all projects in portfolio mode)
         activity = load_agy_activity(self.agy_data_dir) if self.sync_agy else {"active_agy_project_id": "", "by_project": {}}
@@ -1412,6 +1676,7 @@ class KaneoStore:
             "requested_view": view or "",
             "tasks": tasks,
             "conversations": conversations,
+            "swarms": scoped_swarms,
             "label_palette": list(seen_labels.values()),
             "preferences": prefs,
             "today": date.today().isoformat(),

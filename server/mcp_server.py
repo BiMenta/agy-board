@@ -106,7 +106,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称，或 '__all__' 查看全部项目总览"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应 Antigravity 项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog", "sessions"]},
+                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog", "sessions", "swarms"]},
             },
             "additionalProperties": False,
         },
@@ -128,7 +128,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "sessions"]},
+                "view": {"type": "string", "enum": ["gantt", "board", "list", "sessions", "swarms"]},
             },
             "additionalProperties": False,
         },
@@ -146,6 +146,33 @@ TOOLS: list[dict[str, Any]] = [
         "name": "kaneo_sync_projects",
         "description": "立即同步本机 Antigravity 的全部项目定义（~/.gemini/config/projects/）与最近会话活跃度。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "kaneo_list_swarms",
+        "description": "只读列出项目（或 '__all__' 全部项目）关联的原生 Antigravity Swarm 多智能体团队、成员状态、workstreams 工作流进度、告警及最新消息板动态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID、Key、名称或 '__all__'"},
+                "workspace_path": {"type": "string", "description": "可选：工作区路径"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "kaneo_sync_swarm",
+        "description": "将指定原生 Swarm 的 workstreams（或 Worker 成员）幂等同步到项目甘特图与看板任务中，自动映射状态并保持进度同步。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "swarm_id": {"type": "string", "minLength": 1, "description": "Swarm 的 coordinator 会话 ID"},
+                "project_id": {"type": "string", "description": "可选：目标项目 ID、Key 或名称（默认自动归属 Swarm 所在项目）"},
+            },
+            "required": ["swarm_id"],
+            "additionalProperties": False,
+        },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
@@ -286,6 +313,21 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"project_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "kaneo_app_sync_swarm",
+        "description": "App-only: sync a native Swarm's workstreams/members into Kaneo tasks and return fresh snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "swarm_id": {"type": "string", "minLength": 1},
+                "project_id": {"type": "string"},
+                "return_project_id": {"type": "string"},
+            },
+            "required": ["swarm_id"],
             "additionalProperties": False,
         },
         "_meta": {"ui": {"visibility": ["app"]}},
@@ -495,6 +537,22 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
             f"已同步 Antigravity 项目：共发现 {data.get('discovered', 0)} 个真实项目"
             f"（新增 {data.get('added', 0)}，更新 {data.get('updated', 0)}）。"
         )
+    if name == "kaneo_list_swarms":
+        swarms = data.get("swarms") or []
+        if not swarms:
+            return "当前未发现关联的原生 Swarm 实例。"
+        lines = []
+        for s in swarms:
+            ws_cnt = len((s.get("view") or {}).get("workstreams") or [])
+            lines.append(
+                f"- [{s['status']}] {s['title']} (swarm_id={s['swarm_id'][:8]}, 项目={s['project_name']}, workers={s['worker_count']}, workstreams={ws_cnt})"
+            )
+        return "\n".join(lines)
+    if name == "kaneo_sync_swarm":
+        return (
+            f"已将 Swarm `{str(data.get('swarm_id', ''))[:8]}` 同步到看板与甘特图："
+            f"新建 {data.get('created', 0)} 项、更新 {data.get('updated', 0)} 项任务。"
+        )
     if name == "kaneo_scan_workspace":
         todos = data.get("todos") or []
         repos = data.get("git_repos") or []
@@ -560,6 +618,17 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         res = store.sync_antigravity_projects()
         res["projects"] = store.list_projects()
         return res
+    if name == "kaneo_list_swarms":
+        swarms = store.list_swarms(
+            project_id=args.get("project_id"),
+            workspace_path=args.get("workspace_path"),
+        )
+        return {"swarms": swarms, "count": len(swarms)}
+    if name == "kaneo_sync_swarm":
+        return store.sync_swarm_to_tasks(
+            swarm_id=str(args["swarm_id"]),
+            project_id=args.get("project_id"),
+        )
     if name == "kaneo_scan_workspace":
         pid = store.resolve_project_id(
             project_id=args.get("project_id"),
@@ -638,6 +707,15 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         sync_res = store.sync_antigravity_projects()
         snap = store.get_snapshot(project_id=args.get("project_id"))
         snap["sync_result"] = sync_res
+        return snap
+    if name == "kaneo_app_sync_swarm":
+        sync_res = store.sync_swarm_to_tasks(
+            swarm_id=str(args["swarm_id"]),
+            project_id=args.get("project_id"),
+        )
+        ret_pid = args.get("return_project_id") or sync_res["project_id"]
+        snap = store.get_snapshot(project_id=ret_pid)
+        snap["swarm_sync_result"] = sync_res
         return snap
     if name == "kaneo_app_scan_workspace":
         return store.scan_project_workspace(str(args["project_id"]))

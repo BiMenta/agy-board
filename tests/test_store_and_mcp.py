@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from server.agy_sync import decode_file_uri, discover_agy_projects, scan_workspace_folders
 from server.mcp_server import AUXPANE_URI, MIME_MCP_APP, WORKSPACE_URI, handle_message
 from server.store import ALL_PROJECTS_ID, KaneoStore
+from server.swarm_sync import discover_swarms
 
 
 class KaneoStoreAndMcpTests(unittest.TestCase):
@@ -227,6 +228,169 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             # Standalone folder scanner check
             raw_scan = scan_workspace_folders([str(ws_cv)])
             self.assertEqual(len(raw_scan["todos"]), 2)
+
+    def test_swarm_discovery_project_attribution_and_idempotent_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_dir = root / "config"
+            proj_dir = cfg_dir / "projects"
+            proj_dir.mkdir(parents=True)
+            agy_dir = root / "antigravity"
+            agy_dir.mkdir(parents=True)
+            data_dir = root / "plugin_data"
+
+            ws_cv = root / "Bi_CV"
+            ws_cv.mkdir()
+            (proj_dir / "p1.json").write_text(
+                json.dumps(
+                    {
+                        "id": "uuid-cv-1111",
+                        "name": "Bi_CV",
+                        "projectResources": {"resources": [{"folderUri": f"file://{ws_cv}"}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Seed conversation_summaries.db linking coordinator conv to Bi_CV
+            conv_db = agy_dir / "conversation_summaries.db"
+            conn = sqlite3.connect(str(conv_db))
+            conn.execute(
+                """
+                CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    preview TEXT,
+                    step_count INTEGER,
+                    last_modified_time TEXT,
+                    workspace_uris TEXT,
+                    status TEXT,
+                    project_id TEXT,
+                    parent_conversation_id TEXT DEFAULT '',
+                    killed INTEGER DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES ('coord-conv-1', '简历重写 Swarm', '', 8, '2026-12-03 04:00:00+00:00', '[]', 'CASCADE_RUN_STATUS_RUNNING', 'uuid-cv-1111', '', 0)"
+            )
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES ('worker-conv-1', 'worker-ui', '', 4, '2026-12-03 04:01:00+00:00', '[]', 'CASCADE_RUN_STATUS_RUNNING', 'uuid-cv-1111', 'coord-conv-1', 0)"
+            )
+            conn.commit()
+            conn.close()
+
+            # Create native swarm directory with members.json, board.jsonl, and narrator fallback view.json
+            swarm_dir = agy_dir / "brain" / "coord-conv-1" / ".system_generated" / "swarm"
+            swarm_dir.mkdir(parents=True)
+            (swarm_dir / "members.json").write_text(
+                json.dumps(
+                    {
+                        "title": "Bi_CV 多智能体协作",
+                        "members": {
+                            "coordinator": {"conversation_id": "coord-conv-1", "model": "gemini-4", "role": "coordinator", "killed": False, "last_read_seq": 2},
+                            "worker-ui": {"conversation_id": "worker-conv-1", "model": "gemini-4", "role": "worker", "killed": False, "last_read_seq": 1},
+                            "narrator": {"conversation_id": "narrator-conv-1", "model": "flash", "role": "narrator", "killed": False, "last_read_seq": 2},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (swarm_dir / "board.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"seq": 1, "agent": "coordinator", "text": "@worker-ui 请负责新版排版", "time": "2026-12-03T04:00:00Z"}),
+                        json.dumps({"seq": 2, "agent": "worker-ui", "text": "已开始实现", "time": "2026-12-03T04:01:00Z"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Put view.json in narrator fallback directory to test fallback resolution
+            narrator_view_dir = agy_dir / "brain" / "narrator-conv-1" / "swarm_view"
+            narrator_view_dir.mkdir(parents=True)
+            view_file = narrator_view_dir / "view.json"
+            view_file.write_text(
+                json.dumps(
+                    {
+                        "headline": "并行推进简历改版",
+                        "as_of_seq": 2,
+                        "updated_at": "2026-12-03T04:01:30Z",
+                        "phase": {"label": "实现阶段", "index": 2, "total": 3},
+                        "attention": [{"id": "a1", "kind": "review", "severity": "med", "title": "请确认配色方案", "why": "有两版可选"}],
+                        "workstreams": [
+                            {"id": "ws-layout", "title": "重构双栏排版", "owners": ["worker-ui"], "state": "active", "note": "已完成 60%"},
+                            {"id": "ws-pdf", "title": "修复 PDF 导出分页", "owners": ["worker-ui"], "state": "blocked", "note": "等待排版确认"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            raw_swarms = discover_swarms(agy_dir)
+            self.assertEqual(len(raw_swarms), 1)
+            self.assertEqual(raw_swarms[0]["status"], "active")
+            self.assertEqual(len(raw_swarms[0]["view"]["workstreams"]), 2)
+
+            store = KaneoStore(
+                data_dir=data_dir,
+                seed_demo=False,
+                sync_agy=True,
+                agy_config_dir=cfg_dir,
+                agy_data_dir=agy_dir,
+            )
+            snap = store.get_snapshot()
+            self.assertEqual(len(snap["swarms"]), 1)
+            self.assertEqual(snap["swarms"][0]["project_name"], "Bi_CV")
+            self.assertEqual(snap["projects"][0]["active_swarm_count"], 1)
+
+            # First sync creates 2 Kaneo tasks mapped from workstreams
+            res1 = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "kaneo_sync_swarm", "arguments": {"swarm_id": "coord-conv-1"}}},
+            )["structuredContent"]
+            self.assertEqual(res1["created"], 2)
+            self.assertEqual(res1["updated"], 0)
+
+            tasks = store.list_tasks(project_id=snap["projects"][0]["id"])
+            by_ws = {t["linked_workstream_id"]: t for t in tasks}
+            self.assertEqual(by_ws["ws:ws-layout"]["status"], "in_progress")
+            self.assertEqual(by_ws["ws:ws-pdf"]["priority"], "urgent")
+            self.assertTrue(any(l["name"] == "阻塞" for l in by_ws["ws:ws-pdf"]["labels"]))
+
+            # Drag custom date on synced task, then update view.json state -> re-sync preserves dates & updates status
+            store.update_task(by_ws["ws:ws-layout"]["id"], {"start_date": "2026-12-01", "due_date": "2026-12-09"})
+            view_file.write_text(
+                json.dumps(
+                    {
+                        "headline": "排版完成",
+                        "as_of_seq": 3,
+                        "updated_at": "2026-12-03T04:10:00Z",
+                        "workstreams": [
+                            {"id": "ws-layout", "title": "重构双栏排版", "owners": ["worker-ui"], "state": "done", "note": "已验收"},
+                            {"id": "ws-pdf", "title": "修复 PDF 导出分页", "owners": ["worker-ui"], "state": "review", "note": "待审校"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res2 = store.sync_swarm_to_tasks("coord-conv-1")
+            self.assertEqual(res2["created"], 0)
+            self.assertEqual(res2["updated"], 2)
+            refreshed = {t["linked_workstream_id"]: t for t in store.list_tasks(project_id=snap["projects"][0]["id"])}
+            self.assertEqual(refreshed["ws:ws-layout"]["status"], "done")
+            self.assertEqual(refreshed["ws:ws-layout"]["start_date"], "2026-12-01")
+            self.assertEqual(refreshed["ws:ws-layout"]["due_date"], "2026-12-09")
+            self.assertEqual(refreshed["ws:ws-pdf"]["status"], "in_review")
+
+            # Verify kaneo_list_swarms MCP tool
+            ls_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "kaneo_list_swarms", "arguments": {}}},
+            )["structuredContent"]
+            self.assertEqual(ls_res["count"], 1)
+            self.assertEqual(ls_res["swarms"][0]["synced_task_count"], 2)
 
     def test_mcp_protocol_entrypoints_and_resources(self) -> None:
         init = handle_message(self.store, {"method": "initialize", "params": {"protocolVersion": "2025-03-26"}})

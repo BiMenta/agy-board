@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="Antigravity Kaneo Board Logo" />
   <h1>Antigravity Kaneo Board</h1>
-  <p><strong>Kaneo 风格本地项目管理插件（甘特图 · 看板 · 待办池 · Agent MCP 联动）</strong></p>
+  <p><strong>Kaneo 风格本地项目管理插件（甘特图 · 看板 · 待办池 · Swarm 双向联动 · Agent MCP）</strong></p>
   <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite 存储 | MIT License</p>
 </div>
 
@@ -14,7 +14,10 @@
    - **自动识别当前活跃项目**：打开右侧辅助面板时自动定位你正在工作的 Antigravity 项目；左侧栏支持一键切换「**全部项目总览**」跨项目甘特图与单项目视图。
    - **会话动态一键排期**：在「会话动态」页签直接浏览各项目的真实 Antigravity 对话记录，一键转为带日期的甘特图任务。
    - **扫描工作区待办 & Git 状态**：只读扫描项目绑定目录中的 `TODO.md` / `DEVLOG.md` / `README.md` 待办项（`- [ ]`）以及当前 Git 分支与近期提交，勾选一键导入看板与甘特图。
-2. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
+2. **原生 Swarm 多智能体双向联动**
+   - **Swarm → 甘特图/看板**：只读解析 `<appData>/brain/<conv>/.system_generated/swarm/` 下的 `members.json`、`view.json`（阶段、`workstreams`、`attention` 告警）与 `board.jsonl`，按 Antigravity 项目自动归属展示，支持一键幂等同步为甘特图与看板任务。
+   - **看板 → Swarm 编排派发**：支持多选待办任务一键生成含依赖关系与 `kaneo_update_task` 实时回写规范的 `/swarm` 编排指令（右侧辅助面板可直接发送到当前对话，全屏视图一键复制）。
+3. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
    - **左侧边栏全屏工作台（`global` 入口 →「项目管理」）**：宽屏多项目管理界面，适合多周甘特图排期与多列看板。
    - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
 3. **还原 Kaneo 极简甘特图交互**
@@ -64,6 +67,8 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 | `kaneo_open_workspace` | 打开左侧栏全屏「项目管理」工作台（`global` 入口，支持 `__all__` 全部项目总览） |
 | `kaneo_open_panel` | 打开/刷新右侧「项目甘特图」辅助面板（`aux_pane` 入口，空参自动定位当前活跃项目） |
 | `kaneo_sync_projects` | 立即同步 `~/.gemini/config/projects/` 中的全部 Antigravity 项目与会话活跃度 |
+| `kaneo_list_swarms` | 只读列出项目或全部项目下的原生 Swarm、成员状态、`workstreams` 与告警 |
+| `kaneo_sync_swarm` | 将指定 Swarm 的 `workstreams`/成员幂等同步为项目甘特图与看板任务 |
 | `kaneo_scan_workspace` | 只读扫描项目工作区目录中的 Markdown 待办与 Git 分支/提交，可选一键导入 |
 | `kaneo_list_projects` | 列出项目、工作区绑定与进度统计 |
 | `kaneo_create_project` | 新建项目并可选绑定 `workspace_path` |

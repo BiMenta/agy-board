@@ -59,6 +59,7 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
           <div style="display:flex;align-items:center;gap:7px">
             <span class="card-key" style="font-size:12px;font-weight:600">${escapeHtml(draft.task_key)}</span>
             ${project ? `<span class="meta-chip">${escapeHtml(project.name)}</span>` : ""}
+            ${draft.linked_swarm_id ? `<span class="swarm-badge" title="Swarm ${escapeHtml(draft.linked_swarm_id)}">Swarm</span>` : ""}
           </div>
           <div style="display:flex;align-items:center;gap:4px">
             <button type="button" class="btn btn-danger btn-sm" id="kd-del">

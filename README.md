@@ -1,0 +1,119 @@
+<div align="center">
+  <img src="assets/logo.svg" width="64" height="64" alt="Antigravity Kaneo Board Logo" />
+  <h1>Antigravity Kaneo Board</h1>
+  <p><strong>Kaneo 风格本地项目管理插件（甘特图 · 看板 · 待办池 · Agent MCP 联动）</strong></p>
+  <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite 存储 | MIT License</p>
+</div>
+
+---
+
+## 核心特性
+
+1. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
+   - **左侧边栏全屏工作台（`global` 入口 →「项目管理」）**：宽屏多项目管理界面，适合多周甘特图排期与多列看板。
+   - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
+2. **还原 Kaneo 极简甘特图交互**
+   - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
+   - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
+   - 支持周期翻页、日期选择器、**回到今天**高亮定位、时间轴缩放（紧凑 / 标准 / 宽松）、**极简灰 / 状态着色**风格切换、`blocked_by` 前置依赖连线，以及底部未排期任务托盘。
+3. **多视图协同：甘特图 + 看板 + 任务清单 + 待办池 (Backlog)**
+   - 4 列看板（待办 / 进行中 / 评审中 / 已完成），支持跨列拖拽、优先级标识、逾期/相对到期提醒、子任务计数与彩色标签。
+   - 右侧滑出任务详情抽屉，支持编辑描述、子任务检查项、前置依赖、标签及关联本地文件（在辅助面板点击可直接于 Antigravity 侧栏打开）。
+4. **纯本地持久化 + 按工作区自动分组 + 导入导出**
+   - 零外部依赖 Python 标准库 + SQLite（WAL 模式，存放于 `${PLUGIN_DATA}/kaneo_board.db`），开箱即用。
+   - 项目支持绑定本地 `workspace_path`，左侧栏自动按工作区目录分组。
+   - 支持 **JSON 完整备份** 与 **Markdown（含 Mermaid 甘特图）** 双向导入导出。
+5. **与 Antigravity Agent 深度双向联动**
+   - 内置 `rules/AGENTS.md` 与 `skills/kaneo-board/SKILL.md`，在对话中直接让 Agent 拆解项目、创建任务、排期并刷新右侧面板。
+   - 在辅助面板任务卡片或详情抽屉中支持一键「交给当前对话处理」「新建后台会话执行」「附加到下条消息」或复制结构化 Agent 任务指令。
+
+---
+
+## 快速安装
+
+仓库已预构建单文件 UI 资源（`ui/dist/workspace.html` 与 `ui/dist/auxpane.html`），日常安装**无需 Node.js**，仅需 **Python 3.10+**。
+
+```bash
+git clone https://github.com/<your-username>/antigravity-kaneo-board.git
+cd antigravity-kaneo-board
+chmod +x scripts/install.sh scripts/uninstall.sh
+./scripts/install.sh
+```
+
+安装脚本会自动将插件部署到 `~/.gemini/config/plugins/kaneo-board` 并运行 `--doctor` 自检。Antigravity 会自动发现该插件；若当前窗口未立即显示新入口，在设置中的 **MCP Servers** 点击刷新或重开窗口即可。
+
+如需卸载（默认保留本地任务数据库）：
+
+```bash
+./scripts/uninstall.sh
+# 若同时清除本地 SQLite 数据：
+./scripts/uninstall.sh --purge-data
+```
+
+---
+
+## MCP 工具列表（`kaneo-board_board`）
+
+| 工具名 | 说明 |
+| :--- | :--- |
+| `kaneo_open_workspace` | 打开左侧栏全屏「项目管理」工作台（`global` 入口） |
+| `kaneo_open_panel` | 打开/刷新右侧「项目甘特图」辅助面板（`aux_pane` 入口） |
+| `kaneo_list_projects` | 列出项目、工作区绑定与进度统计 |
+| `kaneo_create_project` | 新建项目并可选绑定 `workspace_path` |
+| `kaneo_list_tasks` | 按项目、工作区、状态、优先级或关键词查询任务 |
+| `kaneo_create_task` | 创建任务并设置甘特图起止日期、标签、子任务与依赖 |
+| `kaneo_update_task` | 按 `task_id` 或任务编号（如 `DEMO-3`）更新状态或排期 |
+| `kaneo_delete_task` | 删除指定任务 |
+| `kaneo_export_project` | 导出为 JSON 或含 Mermaid 甘特图的 Markdown |
+
+---
+
+## 本地开发与测试
+
+### 修改并重新构建前端 UI
+
+```bash
+cd ui
+npm install
+npx tsc --noEmit
+npm run build
+```
+
+或直接运行 `./scripts/install.sh --build` 一键重新编译并安装到本机 Antigravity 插件目录。
+
+### 运行单元测试
+
+```bash
+python3 -W error::ResourceWarning -m unittest discover -s tests -v
+./bin/kaneo-board-server --doctor
+```
+
+---
+
+## 目录结构
+
+```text
+antigravity-kaneo-board/
+├── plugin.json                 # Antigravity 插件清单
+├── mcp_config.json             # MCP Server 配置 (${PLUGIN_ROOT} / ${PLUGIN_DATA})
+├── assets/logo.svg             # 矢量图标
+├── bin/kaneo-board-server      # POSIX 启动脚本（自动探测 Python 3.10+）
+├── server/
+│   ├── store.py                # SQLite 本地持久化、工作区匹配、JSON/Markdown 导入导出
+│   └── mcp_server.py           # 零依赖 stdio JSON-RPC 2.0 MCP Server + MCP Apps 托管
+├── ui/
+│   ├── src/                    # TypeScript 源码（甘特图、看板、清单、抽屉、弹窗、双入口）
+│   ├── build.mjs               # esbuild 单文件 HTML 构建脚本
+│   └── dist/                   # 预构建单文件 MCP App (workspace.html / auxpane.html)
+├── rules/AGENTS.md             # Antigravity 自动协作规则
+├── skills/kaneo-board/SKILL.md # 项目管理工作流 Skill
+├── scripts/                    # install.sh / uninstall.sh
+└── tests/                      # 存储与 MCP 协议单元测试
+```
+
+---
+
+## 致谢与许可
+
+- 界面风格致敬开源项目管理工具 [Kaneo](https://github.com/usekaneo/kaneo)（MIT）。
+- 本项目基于 [MIT License](./LICENSE) 开源。

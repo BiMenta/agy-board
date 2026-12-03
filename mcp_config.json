@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "board": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/kaneo-board-server",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

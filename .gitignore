@@ -1,0 +1,21 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Node / UI build deps (ui/dist single-file HTML bundles are committed for zero-build install)
+ui/node_modules/
+npm-debug.log*
+
+# Local SQLite runtime databases
+*.db
+*.db-wal
+*.db-shm

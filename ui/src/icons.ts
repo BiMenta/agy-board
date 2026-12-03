@@ -1,0 +1,60 @@
+import type { TaskPriority, TaskStatus } from "./types.js";
+
+const svg = (inner: string, size = 15, cls = "") =>
+  `<svg class="ico ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+
+export const ICONS = {
+  sidebar: svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>`, 15),
+  gantt: svg(`<line x1="3" y1="6" x2="21" y2="6"/><rect x="5" y="9" width="8" height="4" rx="1.5"/><rect x="10" y="15" width="9" height="4" rx="1.5"/>`, 14),
+  board: svg(`<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="14" rx="1.5"/>`, 14),
+  list: svg(`<line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>`, 14),
+  plus: svg(`<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>`, 14),
+  search: svg(`<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>`, 14),
+  filter: svg(`<line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/>`, 14),
+  sliders: svg(`<line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2"/>`, 14),
+  calendar: svg(`<rect x="3" y="5" width="18" height="16" rx="2"/><line x1="16" y1="3" x2="16" y2="7"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="3" y1="11" x2="21" y2="11"/>`, 13),
+  chevLeft: svg(`<polyline points="15 18 9 12 15 6"/>`, 14),
+  chevRight: svg(`<polyline points="9 18 15 12 9 6"/>`, 14),
+  chevDown: svg(`<polyline points="6 9 12 15 18 9"/>`, 13),
+  folder: svg(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`, 14),
+  globe: svg(`<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13 13 0 0 1 0 18 13 13 0 0 1 0-18"/>`, 14),
+  close: svg(`<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>`, 15),
+  trash: svg(`<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>`, 14),
+  spark: svg(`<path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/>`, 14),
+  paperclip: svg(`<path d="M21.4 11.1l-9.2 9.2a5 5 0 0 1-7.1-7.1l9.2-9.2a3.5 3.5 0 0 1 5 5l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>`, 13),
+  copy: svg(`<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`, 13),
+  download: svg(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`, 14),
+  upload: svg(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`, 14),
+  checkSquare: svg(`<rect x="3" y="3" width="18" height="18" rx="3"/><polyline points="8.5 12.5 11 15 16 9.5"/>`, 13),
+  file: svg(`<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="14 3 14 9 20 9"/>`, 13),
+  link: svg(`<path d="M10 13a5 5 0 0 0 7.5.5l2.5-2.5a5 5 0 0 0-7.1-7.1L11.5 5.3"/><path d="M14 11a5 5 0 0 0-7.5-.5L4 13a5 5 0 0 0 7.1 7.1l1.4-1.4"/>`, 13),
+  edit: svg(`<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>`, 13),
+  refresh: svg(`<polyline points="23 4 23 10 17 10"/><path d="M20.5 15a9 9 0 1 1-2.6-9.5L23 10"/>`, 13),
+};
+
+export function statusIcon(status: TaskStatus, size = 14): string {
+  switch (status) {
+    case "backlog":
+      return svg(`<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/>`, size, "st-ico st-backlog");
+    case "todo":
+      return svg(`<circle cx="12" cy="12" r="8"/>`, size, "st-ico st-todo");
+    case "in_progress":
+      return svg(`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>`, size, "st-ico st-in_progress");
+    case "in_review":
+      return svg(`<circle cx="11" cy="11" r="6"/><line x1="20" y1="20" x2="15.5" y2="15.5"/>`, size, "st-ico st-in_review");
+    case "done":
+      return svg(`<circle cx="12" cy="12" r="8"/><polyline points="8.5 12.2 11 14.7 15.8 9.7"/>`, size, "st-ico st-done");
+  }
+}
+
+export function priorityBadgeHtml(priority: TaskPriority): string {
+  if (priority === "none") return "";
+  const map: Record<Exclude<TaskPriority, "none">, { cls: string; txt: string; title: string }> = {
+    urgent: { cls: "prio-urgent", txt: "!!!", title: "紧急" },
+    high: { cls: "prio-high", txt: "!!", title: "高优先级" },
+    medium: { cls: "prio-medium", txt: "!", title: "中优先级" },
+    low: { cls: "prio-low", txt: "·", title: "低优先级" },
+  };
+  const info = map[priority];
+  return `<span class="meta-chip prio-chip ${info.cls}" title="${info.title}">${info.txt}</span>`;
+}

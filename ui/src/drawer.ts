@@ -1,0 +1,445 @@
+import type { App } from "@modelcontextprotocol/ext-apps";
+import { ICONS } from "./icons.js";
+import type { LabelItem, Project, SubtaskItem, Task, TaskPriority, TaskStatus } from "./types.js";
+import { ALL_STATUSES, PRIORITY_META, STATUS_META } from "./types.js";
+import { buildAgentPrompt, copyText, escapeHtml, openFileInAuxPane, showToast } from "./utils.js";
+
+export interface DrawerOptions {
+  app: App;
+  task: Task;
+  project: Project | null;
+  allTasks: Task[];
+  labelPalette: LabelItem[];
+  onClose: () => void;
+  onSave: (taskId: string, patch: Record<string, unknown>) => Promise<void>;
+  onDelete: (taskId: string) => Promise<void>;
+}
+
+export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => void {
+  const { app, project, allTasks, labelPalette } = opts;
+  let draft: Task = JSON.parse(JSON.stringify(opts.task));
+  let confirmDelete = false;
+  let saving = false;
+
+  const caps = (app.getHostCapabilities?.() || {}) as Record<string, unknown>;
+  const canMessage = Boolean(caps.message);
+  const canContext = Boolean(caps.updateModelContext);
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "drawer-backdrop";
+
+  const persist = async (patch: Record<string, unknown>, quiet = true) => {
+    if (saving) return;
+    saving = true;
+    try {
+      await opts.onSave(draft.id, patch);
+      if (!quiet) showToast("已保存更改");
+    } catch (err) {
+      showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      saving = false;
+    }
+  };
+
+  const render = () => {
+    const selectedLabelSet = new Set(draft.labels.map((l) => l.name.toLowerCase()));
+    const availableLabels = [...labelPalette];
+    for (const l of draft.labels) {
+      if (!availableLabels.some((x) => x.name.toLowerCase() === l.name.toLowerCase())) {
+        availableLabels.push(l);
+      }
+    }
+
+    const otherTasks = allTasks.filter((t) => t.id !== draft.id);
+    const doneSubCount = draft.subtasks.filter((s) => s.done).length;
+
+    backdrop.innerHTML = `
+      <aside class="drawer" role="dialog" aria-label="任务详情">
+        <div class="drawer-head">
+          <div style="display:flex;align-items:center;gap:7px">
+            <span class="card-key" style="font-size:12px;font-weight:600">${escapeHtml(draft.task_key)}</span>
+            ${project ? `<span class="meta-chip">${escapeHtml(project.name)}</span>` : ""}
+          </div>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button type="button" class="btn btn-danger btn-sm" id="kd-del">
+              ${ICONS.trash}<span>${confirmDelete ? "确认删除?" : "删除"}</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-icon" id="kd-close" aria-label="关闭">${ICONS.close}</button>
+          </div>
+        </div>
+
+        <div class="drawer-body">
+          <input class="drawer-title-input" id="kd-title" value="${escapeHtml(draft.title)}" placeholder="任务标题..." />
+
+          <div class="agent-box">
+            <div class="agent-box-title">${ICONS.spark}<span>Antigravity Agent 协作</span></div>
+            <div class="agent-actions">
+              ${
+                canMessage
+                  ? `<button type="button" class="btn btn-primary btn-sm" id="kd-send-agent">${ICONS.spark}<span>交给当前对话处理</span></button>
+                     <button type="button" class="btn btn-sm" id="kd-send-new">新建后台会话执行</button>`
+                  : ""
+              }
+              ${
+                canContext
+                  ? `<button type="button" class="btn btn-sm" id="kd-attach-ctx">${ICONS.paperclip}<span>附加到下条消息</span></button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-sm" id="kd-copy-prompt">${ICONS.copy}<span>复制 Agent 指令</span></button>
+            </div>
+            ${
+              !canMessage && !canContext
+                ? `<div style="font-size:11px;color:var(--k-muted)">提示：全屏视图不绑定具体对话，可复制指令或从右侧「概览 → 插件 → 项目甘特图」直接一键派发到当前对话。</div>`
+                : ""
+            }
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="kd-status">状态</label>
+              <select class="select" id="kd-status">
+                ${ALL_STATUSES.map(
+                  (st) => `<option value="${st}" ${draft.status === st ? "selected" : ""}>${escapeHtml(STATUS_META[st].label)}</option>`
+                ).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="kd-priority">优先级</label>
+              <select class="select" id="kd-priority">
+                ${(["urgent", "high", "medium", "low", "none"] as TaskPriority[])
+                  .map(
+                    (pr) => `<option value="${pr}" ${draft.priority === pr ? "selected" : ""}>${escapeHtml(PRIORITY_META[pr].label)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="kd-start">开始日期</label>
+              <input class="input" type="date" id="kd-start" value="${escapeHtml(draft.start_date || "")}" />
+            </div>
+            <div class="field">
+              <label for="kd-due">截止日期</label>
+              <input class="input" type="date" id="kd-due" value="${escapeHtml(draft.due_date || "")}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="kd-assignee">负责人</label>
+            <input class="input" id="kd-assignee" value="${escapeHtml(draft.assignee)}" placeholder="如 Bi / Agent" />
+          </div>
+
+          <div class="field">
+            <label>标签</label>
+            <div class="label-picker" id="kd-labels">
+              ${availableLabels
+                .map((l) => {
+                  const sel = selectedLabelSet.has(l.name.toLowerCase());
+                  return `<button type="button" class="label-toggle ${sel ? "is-selected" : ""}" data-toggle-label="${escapeHtml(l.name)}" data-label-color="${escapeHtml(l.color)}">
+                    <span class="label-dot" style="background:${escapeHtml(l.color)}"></span>
+                    <span>${escapeHtml(l.name)}</span>
+                  </button>`;
+                })
+                .join("")}
+            </div>
+            <div class="subtask-add">
+              <input class="input" id="kd-new-label" placeholder="自定义标签回车添加..." />
+              <button type="button" class="btn btn-sm" id="kd-add-label">添加</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="kd-desc">描述 / 验收标准</label>
+            <textarea class="textarea" id="kd-desc" placeholder="补充任务目标、技术方案或注意事项...">${escapeHtml(draft.description)}</textarea>
+          </div>
+
+          <div class="field">
+            <label>子任务清单 (${doneSubCount}/${draft.subtasks.length})</label>
+            <div class="subtask-list">
+              ${draft.subtasks
+                .map(
+                  (s, idx) => `<div class="subtask-row ${s.done ? "is-done" : ""}">
+                    <input type="checkbox" data-sub-toggle="${idx}" ${s.done ? "checked" : ""} />
+                    <span style="flex:1;font-size:12.5px">${escapeHtml(s.title)}</span>
+                    <button type="button" class="btn btn-ghost btn-icon btn-sm" data-sub-del="${idx}" title="移除">${ICONS.close}</button>
+                  </div>`
+                )
+                .join("")}
+            </div>
+            <div class="subtask-add">
+              <input class="input" id="kd-new-sub" placeholder="添加子任务回车确认..." />
+              <button type="button" class="btn btn-sm" id="kd-add-sub">添加</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>前置依赖 (Blocked by)</label>
+            <div class="label-picker">
+              ${
+                otherTasks.length
+                  ? otherTasks
+                      .map((ot) => {
+                        const sel = draft.blocked_by.includes(ot.id);
+                        return `<button type="button" class="label-toggle ${sel ? "is-selected" : ""}" data-dep-toggle="${escapeHtml(ot.id)}">
+                          <span>${escapeHtml(ot.task_key)}</span>
+                          <span style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(ot.title)}</span>
+                        </button>`;
+                      })
+                      .join("")
+                  : `<span style="font-size:11.5px;color:var(--k-subtle)">项目暂无其他可关联任务</span>`
+              }
+            </div>
+          </div>
+
+          <div class="field">
+            <label>关联代码文件</label>
+            <div style="display:flex;flex-wrap:wrap;gap:5px">
+              ${draft.linked_files
+                .map(
+                  (fp, idx) => `<span class="meta-chip" style="max-width:100%">
+                    <button type="button" class="btn-ghost" data-open-file="${escapeHtml(fp)}" style="border:0;background:transparent;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px;max-width:290px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(fp)}">
+                      ${ICONS.file}<span>${escapeHtml(fp.split("/").pop() || fp)}</span>
+                    </button>
+                    <button type="button" class="btn-ghost" data-del-file="${idx}" style="border:0;background:transparent;padding:0 2px;cursor:pointer" title="移除">×</button>
+                  </span>`
+                )
+                .join("")}
+            </div>
+            <div class="subtask-add">
+              <input class="input" id="kd-new-file" placeholder="输入绝对文件路径，如 ${escapeHtml(project?.workspace_path || "/path/to/file.ts")}" />
+              <button type="button" class="btn btn-sm" id="kd-add-file">关联</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    `;
+
+    wireEvents();
+  };
+
+  const wireEvents = () => {
+    backdrop.querySelector("#kd-close")?.addEventListener("click", close);
+    backdrop.querySelector("#kd-del")?.addEventListener("click", () => {
+      if (!confirmDelete) {
+        confirmDelete = true;
+        render();
+        return;
+      }
+      void opts.onDelete(draft.id).then(close);
+    });
+
+    const titleEl = backdrop.querySelector<HTMLInputElement>("#kd-title");
+    titleEl?.addEventListener("change", () => {
+      const val = titleEl.value.trim();
+      if (val && val !== draft.title) {
+        draft.title = val;
+        void persist({ title: val });
+      }
+    });
+
+    backdrop.querySelector<HTMLSelectElement>("#kd-status")?.addEventListener("change", (e) => {
+      draft.status = (e.target as HTMLSelectElement).value as TaskStatus;
+      void persist({ status: draft.status });
+    });
+
+    backdrop.querySelector<HTMLSelectElement>("#kd-priority")?.addEventListener("change", (e) => {
+      draft.priority = (e.target as HTMLSelectElement).value as TaskPriority;
+      void persist({ priority: draft.priority });
+    });
+
+    backdrop.querySelector<HTMLInputElement>("#kd-start")?.addEventListener("change", (e) => {
+      draft.start_date = (e.target as HTMLInputElement).value || null;
+      void persist({ start_date: draft.start_date, due_date: draft.due_date });
+    });
+
+    backdrop.querySelector<HTMLInputElement>("#kd-due")?.addEventListener("change", (e) => {
+      draft.due_date = (e.target as HTMLInputElement).value || null;
+      void persist({ start_date: draft.start_date, due_date: draft.due_date });
+    });
+
+    backdrop.querySelector<HTMLInputElement>("#kd-assignee")?.addEventListener("change", (e) => {
+      draft.assignee = (e.target as HTMLInputElement).value.trim();
+      void persist({ assignee: draft.assignee });
+    });
+
+    backdrop.querySelector<HTMLTextAreaElement>("#kd-desc")?.addEventListener("change", (e) => {
+      draft.description = (e.target as HTMLTextAreaElement).value;
+      void persist({ description: draft.description });
+    });
+
+    // Labels
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-toggle-label]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.toggleLabel || "";
+        const color = btn.dataset.labelColor || "#3b82f6";
+        const idx = draft.labels.findIndex((l) => l.name.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) draft.labels.splice(idx, 1);
+        else draft.labels.push({ name, color });
+        render();
+        void persist({ labels: draft.labels });
+      });
+    });
+
+    const addCustomLabel = () => {
+      const inp = backdrop.querySelector<HTMLInputElement>("#kd-new-label");
+      const name = inp?.value.trim() || "";
+      if (!name) return;
+      if (!draft.labels.some((l) => l.name.toLowerCase() === name.toLowerCase())) {
+        draft.labels.push({ name, color: "#6366f1" });
+        render();
+        void persist({ labels: draft.labels });
+      }
+    };
+    backdrop.querySelector("#kd-add-label")?.addEventListener("click", addCustomLabel);
+    backdrop.querySelector<HTMLInputElement>("#kd-new-label")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addCustomLabel();
+      }
+    });
+
+    // Subtasks
+    backdrop.querySelectorAll<HTMLInputElement>("[data-sub-toggle]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const idx = Number(cb.dataset.subToggle);
+        if (draft.subtasks[idx]) {
+          draft.subtasks[idx].done = cb.checked;
+          render();
+          void persist({ subtasks: draft.subtasks });
+        }
+      });
+    });
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-sub-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.subDel);
+        draft.subtasks.splice(idx, 1);
+        render();
+        void persist({ subtasks: draft.subtasks });
+      });
+    });
+    const addSub = () => {
+      const inp = backdrop.querySelector<HTMLInputElement>("#kd-new-sub");
+      const title = inp?.value.trim() || "";
+      if (!title) return;
+      const item: SubtaskItem = { id: `sub_${Date.now().toString(36)}`, title, done: false };
+      draft.subtasks.push(item);
+      render();
+      void persist({ subtasks: draft.subtasks });
+    };
+    backdrop.querySelector("#kd-add-sub")?.addEventListener("click", addSub);
+    backdrop.querySelector<HTMLInputElement>("#kd-new-sub")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addSub();
+      }
+    });
+
+    // Dependencies
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-dep-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.depToggle || "";
+        const idx = draft.blocked_by.indexOf(id);
+        if (idx >= 0) draft.blocked_by.splice(idx, 1);
+        else draft.blocked_by.push(id);
+        render();
+        void persist({ blocked_by: draft.blocked_by });
+      });
+    });
+
+    // Linked files
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-open-file]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const fp = btn.dataset.openFile || "";
+        const ok = await openFileInAuxPane(app, fp);
+        if (!ok) {
+          await copyText(fp);
+          showToast("已复制文件路径");
+        }
+      });
+    });
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-del-file]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.delFile);
+        draft.linked_files.splice(idx, 1);
+        render();
+        void persist({ linked_files: draft.linked_files });
+      });
+    });
+    const addFile = () => {
+      const inp = backdrop.querySelector<HTMLInputElement>("#kd-new-file");
+      const fp = inp?.value.trim() || "";
+      if (!fp) return;
+      if (!draft.linked_files.includes(fp)) {
+        draft.linked_files.push(fp);
+        render();
+        void persist({ linked_files: draft.linked_files });
+      }
+    };
+    backdrop.querySelector("#kd-add-file")?.addEventListener("click", addFile);
+    backdrop.querySelector<HTMLInputElement>("#kd-new-file")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addFile();
+      }
+    });
+
+    // Agent actions
+    backdrop.querySelector("#kd-send-agent")?.addEventListener("click", async () => {
+      const prompt = buildAgentPrompt(draft, project);
+      try {
+        await app.sendMessage({ role: "user", content: [{ type: "text", text: prompt }] });
+        showToast(`已将 ${draft.task_key} 派发到当前对话`);
+      } catch (err) {
+        showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    backdrop.querySelector("#kd-send-new")?.addEventListener("click", async () => {
+      const prompt = buildAgentPrompt(draft, project);
+      try {
+        await (app as any).sendMessage({
+          role: "user",
+          content: [{ type: "text", text: prompt }],
+          _meta: { "com.google.antigravity/message": { target: "new" } },
+        });
+        showToast(`已为 ${draft.task_key} 启动新后台会话`);
+      } catch (err) {
+        showToast(`启动失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    backdrop.querySelector("#kd-attach-ctx")?.addEventListener("click", async () => {
+      const prompt = buildAgentPrompt(draft, project);
+      try {
+        await app.updateModelContext({ content: [{ type: "text", text: prompt }] });
+        showToast(`已将 ${draft.task_key} 附加到下条消息上下文`);
+      } catch (err) {
+        showToast(`附加失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    backdrop.querySelector("#kd-copy-prompt")?.addEventListener("click", async () => {
+      const ok = await copyText(buildAgentPrompt(draft, project));
+      showToast(ok ? "已复制 Agent 任务指令" : "复制失败");
+    });
+  };
+
+  const onBackdropClick = (e: MouseEvent) => {
+    if (e.target === backdrop) close();
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+
+  const close = () => {
+    document.removeEventListener("keydown", onKeyDown);
+    backdrop.removeEventListener("click", onBackdropClick);
+    backdrop.remove();
+    opts.onClose();
+  };
+
+  backdrop.addEventListener("click", onBackdropClick);
+  document.addEventListener("keydown", onKeyDown);
+  host.append(backdrop);
+  render();
+  return close;
+}

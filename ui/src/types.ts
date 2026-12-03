@@ -1,0 +1,112 @@
+export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
+export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
+export type ViewMode = "gantt" | "board" | "list";
+export type TabScope = "tasks" | "backlog";
+
+export interface LabelItem {
+  name: string;
+  color: string;
+}
+
+export interface SubtaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface ProjectStats {
+  total: number;
+  done: number;
+  in_progress: number;
+  scheduled: number;
+  backlog: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  key: string;
+  description: string;
+  workspace_path: string;
+  workspace_name: string;
+  color: string;
+  next_task_number: number;
+  created_at: string;
+  updated_at: string;
+  stats: ProjectStats;
+  matches_workspace?: boolean;
+}
+
+export interface Task {
+  id: string;
+  project_id: string;
+  number: number;
+  task_key: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  start_date: string | null;
+  due_date: string | null;
+  assignee: string;
+  labels: LabelItem[];
+  subtasks: SubtaskItem[];
+  blocked_by: string[];
+  linked_files: string[];
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Preferences {
+  active_project_id: string;
+  view_mode: ViewMode;
+  bar_style: "kaneo" | "status";
+  day_width: number;
+  show_dependencies: boolean;
+  [key: string]: unknown;
+}
+
+export interface Snapshot {
+  projects: Project[];
+  active_project_id: string;
+  requested_workspace_path?: string;
+  requested_view?: string;
+  tasks: Task[];
+  label_palette: LabelItem[];
+  preferences: Preferences;
+  today: string;
+  data_dir?: string;
+  saved_task?: Task;
+  saved_project?: Project;
+}
+
+export const BOARD_STATUSES: TaskStatus[] = ["todo", "in_progress", "in_review", "done"];
+export const ALL_STATUSES: TaskStatus[] = ["backlog", "todo", "in_progress", "in_review", "done"];
+
+export const STATUS_META: Record<TaskStatus, { label: string; en: string; color: string }> = {
+  backlog: { label: "待办池", en: "BACKLOG", color: "#71717a" },
+  todo: { label: "待办", en: "TO DO", color: "#71717a" },
+  in_progress: { label: "进行中", en: "IN PROGRESS", color: "#2563eb" },
+  in_review: { label: "评审中", en: "IN REVIEW", color: "#d97706" },
+  done: { label: "已完成", en: "DONE", color: "#16a34a" },
+};
+
+export const PRIORITY_META: Record<TaskPriority, { label: string; color: string; bars: number }> = {
+  urgent: { label: "紧急", color: "#ef4444", bars: 3 },
+  high: { label: "高", color: "#f97316", bars: 3 },
+  medium: { label: "中", color: "#eab308", bars: 2 },
+  low: { label: "低", color: "#71717a", bars: 1 },
+  none: { label: "无", color: "#a1a1aa", bars: 0 },
+};
+
+export const PROJECT_COLORS = [
+  "#18181b",
+  "#2563eb",
+  "#7c3aed",
+  "#db2777",
+  "#dc2626",
+  "#d97706",
+  "#059669",
+  "#0891b2",
+];

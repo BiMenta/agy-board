@@ -1,9 +1,10 @@
 {
-  "name": "kaneo-board",
-  "displayName": "Kaneo 项目管理",
+  "name": "agy-board",
+  "displayName": "Agy Board",
   "version": "1.2.0",
-  "description": "深度结合 Antigravity 全部项目与原生 Swarm 多智能体的 Kaneo 风格项目管理插件：自动同步项目、会话与 Swarm 进度，提供全局甘特图、看板、待办池、工作区扫描、Swarm 双向联动与 JSON/Markdown 导入导出。",
+  "description": "Kaneo-inspired local project management, interactive Gantt chart, Kanban board, and native Swarm two-way hub for Antigravity.",
   "logo": "assets/logo.svg",
+  "repository": "https://github.com/BiMenta/agy-board",
   "suggestedPrompts": [
     "同步我的全部 Antigravity 项目并打开全局甘特图总览",
     "查看各项目的原生 Swarm 运行状态并同步到甘特图",

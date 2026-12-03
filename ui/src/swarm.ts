@@ -288,7 +288,7 @@ export function openSwarmDispatchModal(
           </div>
 
           <div class="field">
-            <label>生成的 /swarm 编排任务书（已自动注入 Worker 实时回写 <code>kaneo_update_task</code> 规范）</label>
+            <label>生成的 /swarm 编排任务书（已自动注入 Worker 实时回写 <code>board_update_task</code> 规范）</label>
             <textarea class="textarea" id="sd-preview" style="min-height:185px;font-family:var(--k-mono);font-size:11.5px">${escapeHtml(preview)}</textarea>
           </div>
           ${

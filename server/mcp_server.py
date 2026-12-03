@@ -20,9 +20,9 @@ from server.store import (
     VALID_STATUSES,
 )
 
-SERVER_INFO = {"name": "kaneo-board", "version": __version__}
-WORKSPACE_URI = "ui://kaneo-board/workspace.html"
-AUXPANE_URI = "ui://kaneo-board/auxpane.html"
+SERVER_INFO = {"name": "agy-board", "version": __version__}
+WORKSPACE_URI = "ui://agy-board/workspace.html"
+AUXPANE_URI = "ui://agy-board/auxpane.html"
 MIME_MCP_APP = "text/html;profile=mcp-app"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 UI_DIST_DIR = ROOT_DIR / "ui" / "dist"
@@ -99,7 +99,7 @@ TASK_SCHEMA_PROPS: dict[str, Any] = {
 
 TOOLS: list[dict[str, Any]] = [
     {
-        "name": "kaneo_open_workspace",
+        "name": "board_open_workspace",
         "description": "打开左侧栏全屏项目管理工作台（自动同步 Antigravity 全部项目，支持全局总览甘特图、单项目甘特图、看板、清单与会话动态）。",
         "inputSchema": {
             "type": "object",
@@ -121,7 +121,7 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "kaneo_open_panel",
+        "name": "board_open_panel",
         "description": "在右侧「插件」辅助面板打开轻量 Kaneo 甘特图与任务看板，空参时自动定位当前活跃的 Antigravity 项目。",
         "inputSchema": {
             "type": "object",
@@ -143,13 +143,13 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "kaneo_sync_projects",
+        "name": "board_sync_projects",
         "description": "立即同步本机 Antigravity 的全部项目定义（~/.gemini/config/projects/）与最近会话活跃度。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_list_swarms",
+        "name": "board_list_swarms",
         "description": "只读列出项目（或 '__all__' 全部项目）关联的原生 Antigravity Swarm 多智能体团队、成员状态、workstreams 工作流进度、告警及最新消息板动态。",
         "inputSchema": {
             "type": "object",
@@ -162,7 +162,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_sync_swarm",
+        "name": "board_sync_swarm",
         "description": "将指定原生 Swarm 的 workstreams（或 Worker 成员）幂等同步到项目甘特图与看板任务中，自动映射状态并保持进度同步。",
         "inputSchema": {
             "type": "object",
@@ -176,7 +176,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_scan_workspace",
+        "name": "board_scan_workspace",
         "description": "只读扫描指定项目（或当前工作区）绑定目录中的 Markdown 待办（TODO.md/DEVLOG.md/README.md 等）及 Git 分支与提交记录，可选一键导入为任务。",
         "inputSchema": {
             "type": "object",
@@ -190,7 +190,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_list_projects",
+        "name": "board_list_projects",
         "description": "列出所有已同步的 Antigravity 项目与手动项目、关联工作区路径、会话活跃度及任务完成进度。",
         "inputSchema": {
             "type": "object",
@@ -202,7 +202,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_create_project",
+        "name": "board_create_project",
         "description": "创建一个新项目，并可选将其绑定到某个本地工作区目录（workspace_path）。",
         "inputSchema": {
             "type": "object",
@@ -219,7 +219,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_list_tasks",
+        "name": "board_list_tasks",
         "description": "查询指定项目（支持 '__all__' 查全部项目）或当前工作区关联项目下的任务列表与甘特图排期。",
         "inputSchema": {
             "type": "object",
@@ -238,7 +238,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_create_task",
+        "name": "board_create_task",
         "description": "在项目中创建任务并可选设置甘特图起止日期、优先级、标签、子任务与关联文件。",
         "inputSchema": {
             "type": "object",
@@ -253,7 +253,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_update_task",
+        "name": "board_update_task",
         "description": "更新指定任务（通过 task_id 或 task_key 如 BICV-1）的状态、排期、优先级、子任务、依赖或描述。",
         "inputSchema": {
             "type": "object",
@@ -267,7 +267,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "kaneo_delete_task",
+        "name": "board_delete_task",
         "description": "删除指定任务（通过 task_id 或 task_key）。",
         "inputSchema": {
             "type": "object",
@@ -280,7 +280,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
     },
     {
-        "name": "kaneo_export_project",
+        "name": "board_export_project",
         "description": "导出项目与任务排期为 JSON 或包含 Mermaid 甘特图的 Markdown 文档。",
         "inputSchema": {
             "type": "object",
@@ -294,7 +294,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     # ----------------- App-only tools (hidden from model) -----------------
     {
-        "name": "kaneo_app_bootstrap",
+        "name": "board_app_bootstrap",
         "description": "App-only: sync Antigravity projects and fetch snapshot.",
         "inputSchema": {
             "type": "object",
@@ -308,7 +308,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_sync_agy",
+        "name": "board_app_sync_agy",
         "description": "App-only: force re-sync of Antigravity projects and return fresh snapshot.",
         "inputSchema": {
             "type": "object",
@@ -318,7 +318,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_sync_swarm",
+        "name": "board_app_sync_swarm",
         "description": "App-only: sync a native Swarm's workstreams/members into Kaneo tasks and return fresh snapshot.",
         "inputSchema": {
             "type": "object",
@@ -333,7 +333,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_scan_workspace",
+        "name": "board_app_scan_workspace",
         "description": "App-only: scan local workspace folders for Markdown TODOs and Git status.",
         "inputSchema": {
             "type": "object",
@@ -344,7 +344,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_import_todos",
+        "name": "board_app_import_todos",
         "description": "App-only: import selected scanned workspace TODOs into a project.",
         "inputSchema": {
             "type": "object",
@@ -359,7 +359,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_import_conversation",
+        "name": "board_app_import_conversation",
         "description": "App-only: convert an Antigravity conversation into a scheduled task.",
         "inputSchema": {
             "type": "object",
@@ -377,7 +377,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_save_project",
+        "name": "board_app_save_project",
         "description": "App-only: create, update, or delete a project.",
         "inputSchema": {
             "type": "object",
@@ -396,7 +396,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_save_task",
+        "name": "board_app_save_task",
         "description": "App-only: create or update a task and return fresh snapshot.",
         "inputSchema": {
             "type": "object",
@@ -412,7 +412,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_delete_task",
+        "name": "board_app_delete_task",
         "description": "App-only: delete a task and return fresh snapshot.",
         "inputSchema": {
             "type": "object",
@@ -426,7 +426,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_reorder_tasks",
+        "name": "board_app_reorder_tasks",
         "description": "App-only: batch update task statuses and positions.",
         "inputSchema": {
             "type": "object",
@@ -451,7 +451,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_set_prefs",
+        "name": "board_app_set_prefs",
         "description": "App-only: persist UI preferences.",
         "inputSchema": {
             "type": "object",
@@ -462,7 +462,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_export",
+        "name": "board_app_export",
         "description": "App-only: export project(s) as JSON or Markdown.",
         "inputSchema": {
             "type": "object",
@@ -475,7 +475,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "kaneo_app_import",
+        "name": "board_app_import",
         "description": "App-only: import JSON or Markdown tasks.",
         "inputSchema": {
             "type": "object",
@@ -503,8 +503,8 @@ def _write_stdout(message: dict[str, Any]) -> None:
 
 def _read_ui_resource(uri: str) -> str:
     env_map = {
-        WORKSPACE_URI: ("KANEO_WORKSPACE_HTML", "workspace.html"),
-        AUXPANE_URI: ("KANEO_AUXPANE_HTML", "auxpane.html"),
+        WORKSPACE_URI: ("AGY_BOARD_WORKSPACE_HTML", "workspace.html"),
+        AUXPANE_URI: ("AGY_BOARD_AUXPANE_HTML", "auxpane.html"),
     }
     if uri not in env_map:
         raise LookupError(f"Unknown UI resource: {uri}")
@@ -517,7 +517,7 @@ def _read_ui_resource(uri: str) -> str:
 
 
 def _format_summary(name: str, data: dict[str, Any]) -> str:
-    if name in {"kaneo_open_workspace", "kaneo_open_panel"}:
+    if name in {"board_open_workspace", "board_open_panel"}:
         active_id = data.get("active_project_id")
         projects = data.get("projects") or []
         tasks = data.get("tasks") or []
@@ -532,12 +532,12 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
                 f"共 {len(tasks)} 项任务（已完成 {done}，已排期甘特图 {sched}），已同步 {len(projects)} 个项目。"
             )
         return f"已打开项目管理工作台（当前 {len(projects)} 个项目）。"
-    if name == "kaneo_sync_projects":
+    if name == "board_sync_projects":
         return (
             f"已同步 Antigravity 项目：共发现 {data.get('discovered', 0)} 个真实项目"
             f"（新增 {data.get('added', 0)}，更新 {data.get('updated', 0)}）。"
         )
-    if name == "kaneo_list_swarms":
+    if name == "board_list_swarms":
         swarms = data.get("swarms") or []
         if not swarms:
             return "当前未发现关联的原生 Swarm 实例。"
@@ -548,12 +548,12 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
                 f"- [{s['status']}] {s['title']} (swarm_id={s['swarm_id'][:8]}, 项目={s['project_name']}, workers={s['worker_count']}, workstreams={ws_cnt})"
             )
         return "\n".join(lines)
-    if name == "kaneo_sync_swarm":
+    if name == "board_sync_swarm":
         return (
             f"已将 Swarm `{str(data.get('swarm_id', ''))[:8]}` 同步到看板与甘特图："
             f"新建 {data.get('created', 0)} 项、更新 {data.get('updated', 0)} 项任务。"
         )
-    if name == "kaneo_scan_workspace":
+    if name == "board_scan_workspace":
         todos = data.get("todos") or []
         repos = data.get("git_repos") or []
         imp = data.get("import_result")
@@ -562,7 +562,7 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
             f"扫描项目「{data.get('project_name', '')}」完成："
             f"发现 {len(todos)} 条 Markdown 待办、{len(repos)} 个 Git 仓库{extra}。"
         )
-    if name == "kaneo_list_projects":
+    if name == "board_list_projects":
         projects = data.get("projects") or []
         if not projects:
             return "当前暂无项目。"
@@ -577,7 +577,7 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
                 f"{p.get('conversation_count', 0)} 个会话{wp}"
             )
         return "\n".join(lines)
-    if name == "kaneo_list_tasks":
+    if name == "board_list_tasks":
         tasks = data.get("tasks") or []
         if not tasks:
             return "未找到匹配的任务。"
@@ -590,46 +590,46 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
                 f"- {t['task_key']} [{STATUS_LABELS_ZH.get(t['status'], t['status'])}/{PRIORITY_LABELS_ZH.get(t['priority'], t['priority'])}] {t['title']}{dr}"
             )
         return "\n".join(lines)
-    if name in {"kaneo_create_task", "kaneo_update_task"}:
+    if name in {"board_create_task", "board_update_task"}:
         t = data.get("task") or {}
         dr = f" ({t.get('start_date') or '?'} → {t.get('due_date') or '?'})" if (t.get("start_date") or t.get("due_date")) else ""
         return f"已保存任务 {t.get('task_key')}: {t.get('title')} [{STATUS_LABELS_ZH.get(t.get('status', ''), t.get('status', ''))}]{dr}"
-    if name == "kaneo_export_project":
+    if name == "board_export_project":
         return data.get("content", "")
     return json.dumps(data, ensure_ascii=False)
 
 
 def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    if name == "kaneo_open_workspace":
+    if name == "board_open_workspace":
         return store.get_snapshot(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
             view=args.get("view"),
             prefer_active_agy=False,
         )
-    if name == "kaneo_open_panel":
+    if name == "board_open_panel":
         return store.get_snapshot(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
             view=args.get("view"),
             prefer_active_agy=not args.get("project_id") and not args.get("workspace_path"),
         )
-    if name == "kaneo_sync_projects":
+    if name == "board_sync_projects":
         res = store.sync_antigravity_projects()
         res["projects"] = store.list_projects()
         return res
-    if name == "kaneo_list_swarms":
+    if name == "board_list_swarms":
         swarms = store.list_swarms(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
         )
         return {"swarms": swarms, "count": len(swarms)}
-    if name == "kaneo_sync_swarm":
+    if name == "board_sync_swarm":
         return store.sync_swarm_to_tasks(
             swarm_id=str(args["swarm_id"]),
             project_id=args.get("project_id"),
         )
-    if name == "kaneo_scan_workspace":
+    if name == "board_scan_workspace":
         pid = store.resolve_project_id(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
@@ -642,9 +642,9 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             pending = [t for t in scan["todos"] if not t.get("already_imported")]
             scan["import_result"] = store.import_workspace_todos(pid, pending)
         return scan
-    if name == "kaneo_list_projects":
+    if name == "board_list_projects":
         return {"projects": store.list_projects(workspace_path=args.get("workspace_path"), refresh_agy=True)}
-    if name == "kaneo_create_project":
+    if name == "board_create_project":
         proj = store.create_project(
             name=str(args["name"]),
             key=args.get("key"),
@@ -654,7 +654,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         )
         store.set_preferences({"active_project_id": proj["id"]})
         return {"project": proj}
-    if name == "kaneo_list_tasks":
+    if name == "board_list_tasks":
         tasks = store.list_tasks(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
@@ -666,7 +666,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             include_backlog=bool(args.get("include_backlog", True)),
         )
         return {"tasks": tasks, "count": len(tasks)}
-    if name == "kaneo_create_task":
+    if name == "board_create_task":
         task = store.create_task(
             title=str(args["title"]),
             project_id=args.get("project_id"),
@@ -683,32 +683,32 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             linked_files=args.get("linked_files"),
         )
         return {"task": task}
-    if name == "kaneo_update_task":
+    if name == "board_update_task":
         tid = str(args["task_id"])
         patch = {k: v for k, v in args.items() if k != "task_id"}
         task = store.update_task(tid, patch)
         return {"task": task}
-    if name == "kaneo_delete_task":
+    if name == "board_delete_task":
         return store.delete_task(str(args["task_id"]))
-    if name == "kaneo_export_project":
+    if name == "board_export_project":
         return store.export_data(
             fmt=str(args.get("format") or "markdown"),
             project_id=args.get("project_id"),
         )
 
     # ---------------- App-only handlers ----------------
-    if name == "kaneo_app_bootstrap":
+    if name == "board_app_bootstrap":
         return store.get_snapshot(
             project_id=args.get("project_id"),
             workspace_path=args.get("workspace_path"),
             prefer_active_agy=bool(args.get("prefer_active_agy", False)),
         )
-    if name == "kaneo_app_sync_agy":
+    if name == "board_app_sync_agy":
         sync_res = store.sync_antigravity_projects()
         snap = store.get_snapshot(project_id=args.get("project_id"))
         snap["sync_result"] = sync_res
         return snap
-    if name == "kaneo_app_sync_swarm":
+    if name == "board_app_sync_swarm":
         sync_res = store.sync_swarm_to_tasks(
             swarm_id=str(args["swarm_id"]),
             project_id=args.get("project_id"),
@@ -717,9 +717,9 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         snap = store.get_snapshot(project_id=ret_pid)
         snap["swarm_sync_result"] = sync_res
         return snap
-    if name == "kaneo_app_scan_workspace":
+    if name == "board_app_scan_workspace":
         return store.scan_project_workspace(str(args["project_id"]))
-    if name == "kaneo_app_import_todos":
+    if name == "board_app_import_todos":
         pid = str(args["project_id"])
         res = store.import_workspace_todos(
             pid,
@@ -729,7 +729,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         snap = store.get_snapshot(project_id=pid)
         snap["import_result"] = res
         return snap
-    if name == "kaneo_app_import_conversation":
+    if name == "board_app_import_conversation":
         task = store.import_conversation_as_task(
             project_id=str(args["project_id"]),
             conversation_id=str(args["conversation_id"]),
@@ -741,7 +741,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         snap = store.get_snapshot(project_id=ret_pid)
         snap["saved_task"] = task
         return snap
-    if name == "kaneo_app_save_project":
+    if name == "board_app_save_project":
         action = args["action"]
         if action == "create":
             proj = store.create_project(
@@ -771,7 +771,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             store.delete_project(str(args["project_id"]))
             return store.get_snapshot()
         raise ValueError(f"Unsupported project action: {action}")
-    if name == "kaneo_app_save_task":
+    if name == "board_app_save_task":
         tid = args.get("task_id")
         if tid:
             patch = {k: v for k, v in args.items() if k not in {"task_id", "project_id", "return_project_id"}}
@@ -795,24 +795,24 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         snap = store.get_snapshot(project_id=ret_pid)
         snap["saved_task"] = task
         return snap
-    if name == "kaneo_app_delete_task":
+    if name == "board_app_delete_task":
         res = store.delete_task(str(args["task_id"]))
         snap = store.get_snapshot(project_id=args.get("project_id"))
         snap["deleted_result"] = res
         return snap
-    if name == "kaneo_app_reorder_tasks":
+    if name == "board_app_reorder_tasks":
         pid = str(args["project_id"])
         store.reorder_tasks(pid, args.get("updates") or [])
         return store.get_snapshot(project_id=pid)
-    if name == "kaneo_app_set_prefs":
+    if name == "board_app_set_prefs":
         prefs = store.set_preferences(args.get("patch") or {})
         return {"preferences": prefs}
-    if name == "kaneo_app_export":
+    if name == "board_app_export":
         return store.export_data(
             fmt=str(args.get("format") or "json"),
             project_id=args.get("project_id"),
         )
-    if name == "kaneo_app_import":
+    if name == "board_app_import":
         res = store.import_data(
             content=str(args["content"]),
             fmt=str(args.get("format") or "auto"),
@@ -884,7 +884,7 @@ def _dispatch_request(store: KaneoStore, message: dict[str, Any]) -> None:
     except ValueError as exc:
         reply["error"] = {"code": -32602, "message": str(exc)}
     except Exception as exc:
-        reply["error"] = {"code": -32603, "message": f"KaneoBoard internal error: {exc}"}
+        reply["error"] = {"code": -32603, "message": f"AgyBoard internal error: {exc}"}
     _write_stdout(reply)
 
 

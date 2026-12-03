@@ -195,7 +195,7 @@ export function buildAgentPrompt(task: Task, project: Project | null): string {
   }
   lines.push(
     "",
-    `完成后请使用 \`kaneo_update_task(task_id="${task.task_key}", status="in_review")\`（或 \`done\`）同步更新任务进度。`
+    `完成后请使用 \`board_update_task(task_id="${task.task_key}", status="in_review")\`（或 \`done\`）同步更新任务进度。`
   );
   return lines.join("\n");
 }
@@ -253,9 +253,9 @@ export function buildSwarmDispatchPrompt(
   lines.push(
     "",
     "### 与 Kaneo 甘特图看板的实时回写规范（请转告所有 Worker）",
-    "1. Worker 开始执行某项任务时，立即调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"in_progress\", assignee=\"@<worker名>\")`；",
-    "2. Worker 提交成果待验收时，调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"in_review\")`；",
-    "3. Coordinator 合并并通过验收后，调用 `kaneo_update_task(task_id=\"<KEY>\", status=\"done\")`，最后调用 `kaneo_open_panel()` 刷新右侧甘特图面板。"
+    "1. Worker 开始执行某项任务时，立即调用 `board_update_task(task_id=\"<KEY>\", status=\"in_progress\", assignee=\"@<worker名>\")`；",
+    "2. Worker 提交成果待验收时，调用 `board_update_task(task_id=\"<KEY>\", status=\"in_review\")`；",
+    "3. Coordinator 合并并通过验收后，调用 `board_update_task(task_id=\"<KEY>\", status=\"done\")`，最后调用 `board_open_panel()` 刷新右侧甘特图面板。"
   );
 
   return lines.join("\n");

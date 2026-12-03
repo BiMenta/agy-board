@@ -83,7 +83,7 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
 
         js = self.store.export_data(fmt="json", project_id=proj["id"])
         parsed = json.loads(js["content"])
-        self.assertEqual(parsed["schema"], "antigravity-kaneo-board/v1")
+        self.assertEqual(parsed["schema"], "agy-board/v1")
 
         new_proj = self.store.create_project(name="Import Target", key="IMP")
         res = self.store.import_data(
@@ -348,7 +348,7 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             # First sync creates 2 Kaneo tasks mapped from workstreams
             res1 = handle_message(
                 store,
-                {"method": "tools/call", "params": {"name": "kaneo_sync_swarm", "arguments": {"swarm_id": "coord-conv-1"}}},
+                {"method": "tools/call", "params": {"name": "board_sync_swarm", "arguments": {"swarm_id": "coord-conv-1"}}},
             )["structuredContent"]
             self.assertEqual(res1["created"], 2)
             self.assertEqual(res1["updated"], 0)
@@ -384,10 +384,10 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             self.assertEqual(refreshed["ws:ws-layout"]["due_date"], "2026-12-09")
             self.assertEqual(refreshed["ws:ws-pdf"]["status"], "in_review")
 
-            # Verify kaneo_list_swarms MCP tool
+            # Verify board_list_swarms MCP tool
             ls_res = handle_message(
                 store,
-                {"method": "tools/call", "params": {"name": "kaneo_list_swarms", "arguments": {}}},
+                {"method": "tools/call", "params": {"name": "board_list_swarms", "arguments": {}}},
             )["structuredContent"]
             self.assertEqual(ls_res["count"], 1)
             self.assertEqual(ls_res["swarms"][0]["synced_task_count"], 2)
@@ -400,21 +400,21 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
         tools = handle_message(self.store, {"method": "tools/list"})["tools"]
         by_name = {t["name"]: t for t in tools}
 
-        ws_meta = by_name["kaneo_open_workspace"]["_meta"]
+        ws_meta = by_name["board_open_workspace"]["_meta"]
         self.assertEqual(ws_meta["ui"]["resourceUri"], WORKSPACE_URI)
         self.assertEqual(ws_meta["com.google.antigravity/ui"]["entrypoints"][0]["type"], "global")
 
-        aux_meta = by_name["kaneo_open_panel"]["_meta"]
+        aux_meta = by_name["board_open_panel"]["_meta"]
         self.assertEqual(aux_meta["ui"]["resourceUri"], AUXPANE_URI)
         self.assertEqual(aux_meta["com.google.antigravity/ui"]["entrypoints"][0]["type"], "aux_pane")
 
-        self.assertIn("kaneo_sync_projects", by_name)
-        self.assertIn("kaneo_scan_workspace", by_name)
-        self.assertEqual(by_name["kaneo_app_save_task"]["_meta"]["ui"]["visibility"], ["app"])
+        self.assertIn("board_sync_projects", by_name)
+        self.assertIn("board_scan_workspace", by_name)
+        self.assertEqual(by_name["board_app_save_task"]["_meta"]["ui"]["visibility"], ["app"])
 
         call_res = handle_message(
             self.store,
-            {"method": "tools/call", "params": {"name": "kaneo_open_workspace", "arguments": {}}},
+            {"method": "tools/call", "params": {"name": "board_open_workspace", "arguments": {}}},
         )
         self.assertFalse(call_res.get("isError", False))
         self.assertIn("projects", call_res["structuredContent"])
@@ -427,7 +427,7 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             self.assertLess(len(item["text"].encode("utf-8")), 10 * 1024 * 1024)
 
     def test_launcher_stdio_roundtrip(self) -> None:
-        launcher = ROOT / "bin" / "kaneo-board-server"
+        launcher = ROOT / "bin" / "agy-board-server"
         req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
         proc = subprocess.run(
             [str(launcher), "--data-dir", self.tmp.name],
@@ -439,7 +439,7 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
         )
         reply = json.loads(proc.stdout.strip().splitlines()[0])
         self.assertEqual(reply["id"], 1)
-        self.assertEqual(reply["result"]["serverInfo"]["name"], "kaneo-board")
+        self.assertEqual(reply["result"]["serverInfo"]["name"], "agy-board")
 
 
 if __name__ == "__main__":

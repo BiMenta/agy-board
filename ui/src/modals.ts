@@ -470,7 +470,7 @@ export function openImportExportModal(
   let exportFormat: "json" | "markdown" = "markdown";
   let onlyActive = Boolean(opts.activeProject);
   let exportPreview = "";
-  let exportFilename = "kaneo-board-export.md";
+  let exportFilename = "agy-board-export.md";
 
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";

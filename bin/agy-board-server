@@ -7,7 +7,7 @@ export PYTHONPATH="${ROOT_DIR}:${PYTHONPATH:-}"
 
 PY_BIN=""
 for cand in \
-  "${KANEO_BOARD_PYTHON:-}" \
+  "${AGY_BOARD_PYTHON:-}" \
   "/opt/homebrew/bin/python3" \
   "/usr/local/bin/python3" \
   "${HOME}/.local/bin/python3" \
@@ -21,7 +21,7 @@ for cand in \
 done
 
 if [ -z "$PY_BIN" ]; then
-  echo "kaneo-board-server requires Python 3.10 or newer." >&2
+  echo "agy-board-server requires Python 3.10 or newer." >&2
   exit 1
 fi
 

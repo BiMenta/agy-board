@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET_DIR="${HOME}/.gemini/config/plugins/kaneo-board"
+TARGET_DIR="${HOME}/.gemini/config/plugins/agy-board"
 
 if [ "${1:-}" = "--build" ]; then
   echo "Building UI bundles..."
@@ -21,7 +21,7 @@ rsync -a --delete \
   --exclude '.DS_Store' \
   "$SRC_DIR/" "$TARGET_DIR/"
 
-chmod +x "$TARGET_DIR/bin/kaneo-board-server"
+chmod +x "$TARGET_DIR/bin/agy-board-server"
 
-echo "Installed kaneo-board plugin to: $TARGET_DIR"
-"$TARGET_DIR/bin/kaneo-board-server" --doctor
+echo "Installed agy-board plugin to: $TARGET_DIR"
+"$TARGET_DIR/bin/agy-board-server" --doctor

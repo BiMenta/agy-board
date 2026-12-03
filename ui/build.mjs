@@ -38,5 +38,5 @@ ${jsCode}
   console.log(`Built ${outFile} (${Buffer.byteLength(html, "utf-8")} bytes)`);
 }
 
-await buildSingleHtml("workspace.ts", "项目管理 · Kaneo", "workspace.html");
-await buildSingleHtml("auxpane.ts", "项目甘特图 · Kaneo", "auxpane.html");
+await buildSingleHtml("workspace.ts", "Agy Board · 项目管理", "workspace.html");
+await buildSingleHtml("auxpane.ts", "Agy Board · 项目甘特图", "auxpane.html");

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TARGET_DIR="${HOME}/.gemini/config/plugins/kaneo-board"
-DATA_DIR="${HOME}/.gemini/data/kaneo-board"
+TARGET_DIR="${HOME}/.gemini/config/plugins/agy-board"
+DATA_DIR="${HOME}/.gemini/data/agy-board"
 
 if [ -d "$TARGET_DIR" ]; then
   rm -rf "$TARGET_DIR"

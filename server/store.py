@@ -196,11 +196,11 @@ class KaneoStore:
         base = (
             Path(data_dir).expanduser()
             if data_dir is not None
-            else Path.home() / ".gemini" / "data" / "kaneo-board"
+            else Path.home() / ".gemini" / "data" / "agy-board"
         )
         base.mkdir(parents=True, exist_ok=True)
         self.data_dir = base
-        self.db_path = base / "kaneo_board.db"
+        self.db_path = base / "agy_board.db"
         self.sync_agy = sync_agy
         self.agy_config_dir = Path(agy_config_dir).expanduser() if agy_config_dir else None
         self.agy_data_dir = Path(agy_data_dir).expanduser() if agy_data_dir else None
@@ -1702,7 +1702,7 @@ class KaneoStore:
 
         if fmt_clean == "json":
             payload = {
-                "schema": "antigravity-kaneo-board/v1",
+                "schema": "agy-board/v1",
                 "exported_at": _now_iso(),
                 "projects": bundle_projects,
             }

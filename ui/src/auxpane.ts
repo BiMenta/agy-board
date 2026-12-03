@@ -24,7 +24,7 @@ styleEl.textContent = KANEO_BASE_CSS;
 document.head.append(styleEl);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "项目甘特图 · Kaneo", version: "1.1.0" }, {});
+const app = new App({ name: "Agy Board · 项目甘特图", version: "1.1.0" }, {});
 
 type AuxTab = "gantt" | "list" | "sessions" | "swarms";
 
@@ -78,7 +78,7 @@ async function refresh(projectId?: string, preferActiveAgy = false): Promise<voi
     const args: Record<string, unknown> = {};
     if (projectId) args.project_id = projectId;
     if (preferActiveAgy) args.prefer_active_agy = true;
-    const data = await callAppTool<Snapshot>("kaneo_app_bootstrap", args);
+    const data = await callAppTool<Snapshot>("board_app_bootstrap", args);
     if (data) applySnapshot(data, true);
   } catch {
     // ignore transient errors
@@ -136,7 +136,7 @@ function openDrawerFor(taskId: string): void {
       openDrawerTaskId = null;
     },
     onSave: async (tid, patch) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+      const next = await callAppTool<Snapshot>("board_app_save_task", {
         task_id: tid,
         return_project_id: snap?.active_project_id,
         ...patch,
@@ -144,7 +144,7 @@ function openDrawerFor(taskId: string): void {
       if (next) applySnapshot(next, true);
     },
     onDelete: async (tid) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_delete_task", {
+      const next = await callAppTool<Snapshot>("board_app_delete_task", {
         task_id: tid,
         project_id: snap?.active_project_id,
       });
@@ -162,10 +162,10 @@ function openScanForActive(): void {
   openWorkspaceScanModal(document.body, {
     project: proj,
     onScan: async () => {
-      return await callAppTool<WorkspaceScanResult>("kaneo_app_scan_workspace", { project_id: proj.id });
+      return await callAppTool<WorkspaceScanResult>("board_app_scan_workspace", { project_id: proj.id });
     },
     onImport: async (items, scheduleUnscheduled) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_import_todos", {
+      const next = await callAppTool<Snapshot>("board_app_import_todos", {
         project_id: proj.id,
         items,
         schedule_unscheduled: scheduleUnscheduled,
@@ -214,7 +214,7 @@ function renderCompactSessions(container: HTMLElement): void {
       const cid = btn.dataset.kaImpConv || "";
       const conv = convs.find((x) => x.conversation_id === cid);
       if (!conv) return;
-      const next = await callAppTool<Snapshot>("kaneo_app_import_conversation", {
+      const next = await callAppTool<Snapshot>("board_app_import_conversation", {
         project_id: conv.project_id,
         conversation_id: conv.conversation_id,
         title: conv.title,
@@ -313,7 +313,7 @@ function renderCompactTasks(container: HTMLElement): void {
   container.querySelectorAll<HTMLSelectElement>("[data-aux-status]").forEach((sel) => {
     sel.addEventListener("change", async () => {
       const tid = sel.dataset.auxStatus || "";
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+      const next = await callAppTool<Snapshot>("board_app_save_task", {
         task_id: tid,
         status: sel.value,
         return_project_id: snap?.active_project_id,
@@ -395,7 +395,7 @@ function renderAll(): void {
   root.querySelector<HTMLSelectElement>("#ka-proj")?.addEventListener("change", async (e) => {
     const pid = (e.target as HTMLSelectElement).value;
     didInitialScroll = false;
-    await callAppTool("kaneo_app_set_prefs", { patch: { active_project_id: pid } }).catch(() => {});
+    await callAppTool("board_app_set_prefs", { patch: { active_project_id: pid } }).catch(() => {});
     await refresh(pid);
   });
 
@@ -408,7 +408,7 @@ function renderAll(): void {
     openProjectModal(document.body, {
       defaultWorkspacePath: snap?.requested_workspace_path || "",
       onSave: async (payload) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_project", payload);
+        const next = await callAppTool<Snapshot>("board_app_save_project", payload);
         if (next) {
           didInitialScroll = false;
           applySnapshot(next, false);
@@ -433,7 +433,7 @@ function renderAll(): void {
     if (!title || !snap) return;
     if (inp) inp.value = "";
     const targetPid = proj?.id || snap.projects[0]?.id;
-    const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+    const next = await callAppTool<Snapshot>("board_app_save_task", {
       project_id: targetPid,
       return_project_id: snap.active_project_id,
       title,
@@ -485,7 +485,7 @@ function renderAll(): void {
       onChangeDayWidth: () => {},
       onToggleBarStyle: () => {
         barStyle = barStyle === "kaneo" ? "status" : "kaneo";
-        void callAppTool("kaneo_app_set_prefs", { patch: { bar_style: barStyle } }).catch(() => {});
+        void callAppTool("board_app_set_prefs", { patch: { bar_style: barStyle } }).catch(() => {});
         renderAll();
       },
       onToggleRail: () => {
@@ -494,7 +494,7 @@ function renderAll(): void {
       },
       onOpenTask: openDrawerFor,
       onUpdateDates: async (task, startDate, dueDate) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           start_date: startDate,
           due_date: dueDate,
@@ -506,7 +506,7 @@ function renderAll(): void {
         }
       },
       onScheduleToday: async (task) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
@@ -534,7 +534,7 @@ function renderAll(): void {
       showProjectBadge: allMode,
       compact: true,
       onSyncSwarm: async (sw) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_sync_swarm", {
+        const next = await callAppTool<Snapshot>("board_app_sync_swarm", {
           swarm_id: sw.swarm_id,
           project_id: sw.project_id || proj?.id,
           return_project_id: snap?.active_project_id,

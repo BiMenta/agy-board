@@ -26,7 +26,7 @@ styleEl.textContent = KANEO_BASE_CSS;
 document.head.append(styleEl);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "项目管理 · Kaneo", version: "1.1.0" }, {});
+const app = new App({ name: "Agy Board · 项目管理", version: "1.1.0" }, {});
 
 let snap: Snapshot | null = null;
 let sidebarCollapsed = false;
@@ -104,7 +104,7 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
 
 async function refresh(projectId?: string): Promise<void> {
   try {
-    const data = await callAppTool<Snapshot>("kaneo_app_bootstrap", projectId ? { project_id: projectId } : {});
+    const data = await callAppTool<Snapshot>("board_app_bootstrap", projectId ? { project_id: projectId } : {});
     if (data) applySnapshot(data, true);
   } catch (err) {
     showToast(`刷新失败：${err instanceof Error ? err.message : String(err)}`);
@@ -113,7 +113,7 @@ async function refresh(projectId?: string): Promise<void> {
 
 async function savePrefs(patch: Record<string, unknown>): Promise<void> {
   try {
-    await callAppTool("kaneo_app_set_prefs", { patch });
+    await callAppTool("board_app_set_prefs", { patch });
   } catch {
     // non-fatal
   }
@@ -180,7 +180,7 @@ function openDrawerFor(taskId: string): void {
       openDrawerTaskId = null;
     },
     onSave: async (tid, patch) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+      const next = await callAppTool<Snapshot>("board_app_save_task", {
         task_id: tid,
         return_project_id: snap?.active_project_id,
         ...patch,
@@ -188,7 +188,7 @@ function openDrawerFor(taskId: string): void {
       if (next) applySnapshot(next, true);
     },
     onDelete: async (tid) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_delete_task", {
+      const next = await callAppTool<Snapshot>("board_app_delete_task", {
         task_id: tid,
         project_id: snap?.active_project_id,
       });
@@ -206,10 +206,10 @@ function openScanForActive(): void {
   openWorkspaceScanModal(document.body, {
     project: proj,
     onScan: async () => {
-      return await callAppTool<WorkspaceScanResult>("kaneo_app_scan_workspace", { project_id: proj.id });
+      return await callAppTool<WorkspaceScanResult>("board_app_scan_workspace", { project_id: proj.id });
     },
     onImport: async (items, scheduleUnscheduled) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_import_todos", {
+      const next = await callAppTool<Snapshot>("board_app_import_todos", {
         project_id: proj.id,
         items,
         schedule_unscheduled: scheduleUnscheduled,
@@ -276,7 +276,7 @@ function renderSessionsView(container: HTMLElement): void {
       const cid = btn.dataset.convImport || "";
       const conv = convs.find((x) => x.conversation_id === cid);
       if (!conv) return;
-      const next = await callAppTool<Snapshot>("kaneo_app_import_conversation", {
+      const next = await callAppTool<Snapshot>("board_app_import_conversation", {
         project_id: conv.project_id,
         conversation_id: conv.conversation_id,
         title: conv.title,
@@ -311,8 +311,8 @@ function renderAll(): void {
       <aside class="sidebar ${sidebarCollapsed ? "is-collapsed" : ""}">
         <div class="sb-brand">
           <div class="sb-brand-left">
-            <div class="sb-logo">K</div>
-            <span class="sb-brand-name">项目管理</span>
+            <div class="sb-logo">A</div>
+            <span class="sb-brand-name">Agy Board</span>
           </div>
           <button type="button" class="btn btn-ghost btn-icon" id="kw-new-proj" title="新建手动项目">${ICONS.plus}</button>
         </div>
@@ -437,7 +437,7 @@ function renderAll(): void {
 
   root.querySelector("#kw-sync-agy")?.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const next = await callAppTool<Snapshot>("kaneo_app_sync_agy", { project_id: snap?.active_project_id });
+    const next = await callAppTool<Snapshot>("board_app_sync_agy", { project_id: snap?.active_project_id });
     if (next) {
       applySnapshot(next, true);
       showToast(`已同步 ${next.sync_result?.discovered ?? next.projects.length} 个 Antigravity 项目`);
@@ -448,7 +448,7 @@ function renderAll(): void {
     openProjectModal(document.body, {
       defaultWorkspacePath: snap?.requested_workspace_path || "",
       onSave: async (payload) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_project", payload);
+        const next = await callAppTool<Snapshot>("board_app_save_project", payload);
         if (next) {
           didInitialScroll = false;
           applySnapshot(next, false);
@@ -463,7 +463,7 @@ function renderAll(): void {
     openProjectModal(document.body, {
       project: proj,
       onSave: async (payload) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_project", payload);
+        const next = await callAppTool<Snapshot>("board_app_save_project", payload);
         if (next) {
           applySnapshot(next, true);
           showToast(payload.action === "delete" ? "项目已删除" : "项目设置已更新");
@@ -482,13 +482,13 @@ function renderAll(): void {
     openImportExportModal(document.body, {
       activeProject: proj,
       onExport: async (format, onlyActive) => {
-        return await callAppTool<{ filename: string; content: string }>("kaneo_app_export", {
+        return await callAppTool<{ filename: string; content: string }>("board_app_export", {
           format,
           ...(onlyActive && proj ? { project_id: proj.id } : {}),
         });
       },
       onImport: async (content, format, intoActive) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_import", {
+        const next = await callAppTool<Snapshot>("board_app_import", {
           content,
           format,
           ...(intoActive && proj ? { target_project_id: proj.id } : {}),
@@ -512,7 +512,7 @@ function renderAll(): void {
       defaultStatus: defaultStatus || (tabScope === "backlog" ? "backlog" : "todo"),
       scheduleByDefault: viewMode === "gantt" && tabScope === "tasks",
       onCreate: async (payload) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           project_id: proj?.id,
           return_project_id: snap?.active_project_id,
           ...payload,
@@ -570,7 +570,7 @@ function renderContentOnly(): void {
       defaultStatus: defaultStatus || "todo",
       scheduleByDefault: viewMode === "gantt",
       onCreate: async (payload) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           project_id: proj?.id,
           return_project_id: snap?.active_project_id,
           ...payload,
@@ -588,7 +588,7 @@ function renderContentOnly(): void {
       swarms: snap.swarms || [],
       showProjectBadge: allMode,
       onSyncSwarm: async (sw) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_sync_swarm", {
+        const next = await callAppTool<Snapshot>("board_app_sync_swarm", {
           swarm_id: sw.swarm_id,
           project_id: sw.project_id || proj?.id,
           return_project_id: snap?.active_project_id,
@@ -619,7 +619,7 @@ function renderContentOnly(): void {
       onOpenTask: openDrawerFor,
       onQuickAdd: openCreateModal,
       onMoveToTodo: async (task) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           status: "todo",
           return_project_id: snap?.active_project_id,
@@ -630,7 +630,7 @@ function renderContentOnly(): void {
         }
       },
       onScheduleToday: async (task) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
@@ -683,7 +683,7 @@ function renderContentOnly(): void {
       onToggleRail: () => {},
       onOpenTask: openDrawerFor,
       onUpdateDates: async (task, startDate, dueDate) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           start_date: startDate,
           due_date: dueDate,
@@ -695,7 +695,7 @@ function renderContentOnly(): void {
         }
       },
       onScheduleToday: async (task) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: task.id,
           start_date: snap!.today,
           due_date: addDays(snap!.today, 2),
@@ -730,7 +730,7 @@ function renderContentOnly(): void {
       onOpenTask: openDrawerFor,
       onQuickAdd: openCreateModal,
       onMoveTask: async (taskId, newStatus) => {
-        const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
           task_id: taskId,
           status: newStatus,
           return_project_id: snap?.active_project_id,
@@ -747,7 +747,7 @@ function renderContentOnly(): void {
     onOpenTask: openDrawerFor,
     onQuickAdd: openCreateModal,
     onMoveToTodo: async (task) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+      const next = await callAppTool<Snapshot>("board_app_save_task", {
         task_id: task.id,
         status: "todo",
         return_project_id: snap?.active_project_id,
@@ -755,7 +755,7 @@ function renderContentOnly(): void {
       if (next) applySnapshot(next, true);
     },
     onScheduleToday: async (task) => {
-      const next = await callAppTool<Snapshot>("kaneo_app_save_task", {
+      const next = await callAppTool<Snapshot>("board_app_save_task", {
         task_id: task.id,
         start_date: snap!.today,
         due_date: addDays(snap!.today, 2),

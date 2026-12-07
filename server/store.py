@@ -15,6 +15,7 @@ from typing import Any, Iterator
 import uuid
 
 from server.agy_sync import discover_agy_projects, load_agy_activity, scan_workspace_folders
+from server.review import build_review_data
 from server.swarm_sync import discover_swarms
 
 
@@ -667,6 +668,7 @@ class KaneoStore:
             "focus_daily": {},
             "pomodoro_minutes": 25,
             "break_minutes": 5,
+            "daily_capacity_minutes": 360,
             "timer_sound": True,
         }
         with self._lock, self._connect() as conn:
@@ -1722,6 +1724,26 @@ class KaneoStore:
             "focus_seconds_today": focus_today,
             "tasks": moved,
         }
+
+    def get_review_report(
+        self,
+        *,
+        range_key: str = "7d",
+        project_id: str | None = None,
+        workspace_path: str | None = None,
+        include_git: bool = True,
+        include_sessions: bool = True,
+        include_in_progress: bool = True,
+    ) -> dict[str, Any]:
+        return build_review_data(
+            self,
+            range_key=range_key,
+            project_id=project_id,
+            workspace_path=workspace_path,
+            include_git=include_git,
+            include_sessions=include_sessions,
+            include_in_progress=include_in_progress,
+        )
 
     def reorder_tasks(self, project_id: str, updates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now = _now_iso()

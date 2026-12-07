@@ -155,6 +155,35 @@ export function createBoardActions(ctx: BoardActionContext) {
       if (next) showToast(`已将 ${task.task_key} 推迟到明天`);
     },
 
+    rescheduleToDate: async (task: Task, targetDate: string) => {
+      const snap = ctx.getSnapshot();
+      if (!snap || !targetDate) return;
+      const patch: Record<string, unknown> = {
+        task_id: task.id,
+        planned_today: targetDate,
+      };
+      if (task.status === "backlog") patch.status = "todo";
+      if (targetDate > snap.today) {
+        if (task.status === "in_progress") patch.status = "todo";
+        if (!task.due_date || task.due_date <= snap.today) {
+          patch.due_date = targetDate;
+          if (!task.start_date || task.start_date <= snap.today) {
+            patch.start_date = targetDate;
+          }
+        }
+      } else if (targetDate === snap.today) {
+        if (task.due_date && task.due_date < snap.today) {
+          patch.due_date = snap.today;
+          if (task.start_date && task.start_date > snap.today) patch.start_date = snap.today;
+        }
+      }
+      const next = await saveTask(patch);
+      if (next) {
+        const dayLbl = targetDate === snap.today ? "今天" : formatShortDate(targetDate);
+        showToast(`已将 ${task.task_key} 调整到 ${dayLbl}`);
+      }
+    },
+
     postponeOverdue: async () => {
       const snap = ctx.getSnapshot();
       const next = await ctx.callTool<Snapshot>("board_app_postpone_overdue", {

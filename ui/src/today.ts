@@ -3,7 +3,7 @@ import { formatRecurrenceLabel, parseQuickInput, RECURRENCE_OPTIONS } from "./qu
 import { playBreakEndChime, playFocusCompleteChime } from "./sound.js";
 import type { ActiveTimer, Project, Task, TaskPriority } from "./types.js";
 import { INBOX_PROJECT_ID } from "./types.js";
-import { addDays, escapeHtml, formatDateRange, formatRelativeDue, parseIsoDate, showToast } from "./utils.js";
+import { addDays, diffDays, escapeHtml, formatDateRange, formatRelativeDue, formatShortDate, parseIsoDate, showToast } from "./utils.js";
 
 export interface TodayViewOptions {
   tasks: Task[];
@@ -16,6 +16,7 @@ export interface TodayViewOptions {
   focusSecondsToday: number;
   pomodoroMinutes: number;
   breakMinutes: number;
+  dailyCapacityMinutes?: number;
   timerSound: boolean;
   compact?: boolean;
   onQuickCreate: (payload: {
@@ -34,6 +35,7 @@ export interface TodayViewOptions {
   onToggleSound: (enabled: boolean) => Promise<void>;
   onPullIntoToday: (task: Task) => Promise<void>;
   onDeferTomorrow: (task: Task) => Promise<void>;
+  onRescheduleToDate?: (task: Task, targetDate: string) => Promise<void>;
   onPostponeOverdue: () => Promise<void>;
   onCycleEstimate: (task: Task, nextMinutes: number) => Promise<void>;
   onFinishDay: (action: "postpone_tomorrow" | "move_to_backlog", taskIds: string[]) => Promise<void>;
@@ -67,8 +69,82 @@ let quickProjectId = "";
 let candidatesOpen: boolean | null = null;
 let candidateFilter: "all" | "backlog" | "scheduled" = "all";
 let completedOpen = false;
+let selectedWeekDay: string | null = null;
 let liveTickId: number | null = null;
 let notifiedSessionKey = "";
+
+export interface WeekLoadDay {
+  iso: string;
+  dayLabel: string;
+  shortDate: string;
+  tasks: Task[];
+  estimateMinutes: number;
+  pct: number;
+  level: "normal" | "busy" | "overload";
+  isToday: boolean;
+}
+
+export function computeWeeklyCapacity(
+  tasks: Task[],
+  todayIso: string,
+  buckets: TodayBuckets,
+  dailyCapacityMinutes = 360
+): WeekLoadDay[] {
+  const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const cap = Math.max(60, dailyCapacityMinutes);
+  const out: WeekLoadDay[] = [];
+
+  for (let i = 0; i < 7; i++) {
+    const iso = addDays(todayIso, i);
+    const dt = parseIsoDate(iso);
+    const dayLabel = i === 0 ? "今天" : i === 1 ? "明天" : weekdays[dt.getDay()];
+    const shortDate = `${dt.getMonth() + 1}/${dt.getDate()}`;
+
+    let dayTasks: Task[];
+    if (i === 0) {
+      dayTasks = [...buckets.overdue, ...buckets.today];
+    } else {
+      dayTasks = tasks.filter((t) => {
+        if (t.status === "done") return false;
+        const p = t.planned_today || null;
+        if (p) return p === iso;
+        if (t.status === "backlog") return false;
+        const s = t.start_date;
+        const e = t.due_date;
+        if (e === iso) return true;
+        if (s && e && s <= iso && iso <= e) return true;
+        if (s === iso && !e) return true;
+        return false;
+      });
+    }
+
+    let estMin = 0;
+    for (const t of dayTasks) {
+      const est = t.estimate_minutes || 0;
+      if (est <= 0) continue;
+      if (i === 0) {
+        const remMin = Math.max(0, Math.round((est * 60 - (t.spent_seconds || 0)) / 60));
+        estMin += remMin;
+      } else if (t.planned_today === iso || !t.start_date || !t.due_date || t.start_date === t.due_date) {
+        estMin += est;
+      } else {
+        const span = Math.max(1, diffDays(t.due_date, t.start_date) + 1);
+        estMin += Math.max(15, Math.round(est / span));
+      }
+    }
+
+    const pct = estMin > 0 ? Math.min(100, Math.round((estMin / cap) * 100)) : dayTasks.length > 0 ? Math.min(40, dayTasks.length * 10) : 0;
+    const level: "normal" | "busy" | "overload" =
+      estMin > cap || dayTasks.length >= 8
+        ? "overload"
+        : estMin >= cap * 0.8 || dayTasks.length >= 6
+          ? "busy"
+          : "normal";
+
+    out.push({ iso, dayLabel, shortDate, tasks: dayTasks, estimateMinutes: estMin, pct, level, isToday: i === 0 });
+  }
+  return out;
+}
 
 export function classifyTodayTasks(tasks: Task[], todayIso: string, runningTaskId?: string | null): TodayBuckets {
   const overdue: Task[] = [];
@@ -425,7 +501,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
     })();
 
     return `
-      <div class="today-card ${isTiming ? "is-timing" : ""} ${isDone ? "is-done" : ""} ${section === "overdue" ? "is-overdue" : ""}" data-td-open="${escapeHtml(t.id)}">
+      <div class="today-card ${isTiming ? "is-timing" : ""} ${isDone ? "is-done" : ""} ${section === "overdue" ? "is-overdue" : ""}" ${!isDone ? 'draggable="true"' : ""} data-td-open="${escapeHtml(t.id)}">
         <button type="button" class="today-check ${isDone ? "is-checked" : ""}" data-td-check="${escapeHtml(t.id)}" title="${isDone ? "取消完成" : "标记完成"}">
           ${ICONS.check}
         </button>
@@ -555,6 +631,69 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       : baseRemainingSec;
 
   const tomorrowIso = addDays(today, 1);
+  const dailyCap = opts.dailyCapacityMinutes || 360;
+  const weekDays = computeWeeklyCapacity(tasks, today, buckets, dailyCap);
+  const inspectedDay = selectedWeekDay ? weekDays.find((d) => d.iso === selectedWeekDay && !d.isToday) || null : null;
+
+  const renderWeekLoadStrip = () => `
+    <div class="week-load-card">
+      <div class="week-load-head">
+        <span class="week-load-title">${ICONS.calendar}<span>未来 7 天负荷 · 拖拽任务卡到日期可改期</span></span>
+        <span class="week-load-cap">日均容量 ${formatMinutesShort(dailyCap)}</span>
+      </div>
+      <div class="week-load-grid">
+        ${weekDays
+          .map(
+            (wd) => `
+          <button type="button" class="week-day-cell ${wd.isToday ? "is-today" : ""} ${selectedWeekDay === wd.iso ? "is-selected" : ""} is-${wd.level}" data-wk-day="${escapeHtml(wd.iso)}" title="${escapeHtml(wd.dayLabel)} (${wd.shortDate})：${wd.tasks.length} 项${wd.estimateMinutes ? ` · 约 ${formatMinutesShort(wd.estimateMinutes)}` : ""}（拖拽任务到此改期）">
+            <div class="week-day-top">
+              <span class="week-day-name">${escapeHtml(wd.dayLabel)}</span>
+              ${!compact ? `<span class="week-day-date">${escapeHtml(wd.shortDate)}</span>` : ""}
+            </div>
+            <div class="week-day-bar-track">
+              <div class="week-day-bar-fill is-${wd.level}" style="width:${wd.pct}%"></div>
+            </div>
+            <div class="week-day-meta">
+              <span>${wd.tasks.length}项</span>
+              ${!compact && wd.estimateMinutes > 0 ? `<span>${escapeHtml(formatMinutesShort(wd.estimateMinutes))}</span>` : ""}
+            </div>
+          </button>`
+          )
+          .join("")}
+      </div>
+      ${
+        inspectedDay
+          ? `<div class="week-day-preview">
+              <div class="week-day-preview-head">
+                <span><strong>${escapeHtml(inspectedDay.dayLabel)} (${escapeHtml(formatShortDate(inspectedDay.iso))})</strong> · ${inspectedDay.tasks.length} 项${inspectedDay.estimateMinutes ? ` · 约 ${formatMinutesShort(inspectedDay.estimateMinutes)}` : ""}</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="kt-close-wk-preview" style="height:20px;font-size:11px">收起</button>
+              </div>
+              ${
+                inspectedDay.tasks.length
+                  ? `<div class="today-cand-list" style="max-height:170px">
+                      ${inspectedDay.tasks
+                        .map(
+                          (t) => `<div class="today-cand-row" data-td-open="${escapeHtml(t.id)}">
+                            <div class="today-cand-main">
+                              <span class="card-key">${escapeHtml(t.task_key)}</span>
+                              <span class="today-cand-title">${escapeHtml(t.title)}</span>
+                            </div>
+                            <div class="today-cand-right">
+                              ${allProjectsMode && t.project_name ? `<span class="proj-pill">${escapeHtml(t.project_name)}</span>` : ""}
+                              ${t.estimate_minutes ? `<span class="meta-chip">${escapeHtml(formatMinutesShort(t.estimate_minutes))}</span>` : ""}
+                              <button type="button" class="btn btn-sm today-pull-btn" data-td-pull="${escapeHtml(t.id)}">拉回今日</button>
+                            </div>
+                          </div>`
+                        )
+                        .join("")}
+                    </div>`
+                  : `<div style="font-size:11.5px;color:var(--k-muted);padding:4px 2px">当天暂无排期任务，可直接从下方拖拽过载任务到「${escapeHtml(inspectedDay.dayLabel)}」分流。</div>`
+              }
+            </div>`
+          : ""
+      }
+    </div>
+  `;
 
   container.innerHTML = `
     <div class="today-wrap ${compact ? "is-compact" : ""}">
@@ -604,6 +743,8 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
             <div class="today-progress-fill" style="width:${progressPct}%"></div>
           </div>
         </header>
+
+        ${renderWeekLoadStrip()}
 
         <div class="today-quick-card">
           <div class="today-quick-row">
@@ -915,6 +1056,50 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       if ((e.target as HTMLElement).closest("button, input, select")) return;
       if (el.dataset.tdOpen) opts.onOpenTask(el.dataset.tdOpen);
     });
+    if (el.getAttribute("draggable") === "true") {
+      el.addEventListener("dragstart", (ev) => {
+        el.classList.add("is-dragging");
+        ev.dataTransfer?.setData("text/plain", el.dataset.tdOpen || "");
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+      });
+      el.addEventListener("dragend", () => {
+        el.classList.remove("is-dragging");
+        container.querySelectorAll(".week-day-cell.is-drop-target").forEach((c) => c.classList.remove("is-drop-target"));
+      });
+    }
+  });
+
+  // 7-day workload strip click-to-preview & drag-and-drop rescheduling
+  container.querySelectorAll<HTMLButtonElement>("[data-wk-day]").forEach((cell) => {
+    const iso = cell.dataset.wkDay || "";
+    cell.addEventListener("click", () => {
+      if (iso === today || selectedWeekDay === iso) {
+        selectedWeekDay = null;
+      } else {
+        selectedWeekDay = iso;
+      }
+      renderTodayView(container, opts);
+    });
+    cell.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      cell.classList.add("is-drop-target");
+    });
+    cell.addEventListener("dragleave", () => cell.classList.remove("is-drop-target"));
+    cell.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      cell.classList.remove("is-drop-target");
+      const taskId = ev.dataTransfer?.getData("text/plain") || "";
+      const task = findTask(taskId);
+      if (task && iso && opts.onRescheduleToDate) {
+        void opts.onRescheduleToDate(task, iso);
+      }
+    });
+  });
+
+  container.querySelector("#kt-close-wk-preview")?.addEventListener("click", () => {
+    selectedWeekDay = null;
+    renderTodayView(container, opts);
   });
 
   container.querySelector("#kt-finish-day")?.addEventListener("click", () => {

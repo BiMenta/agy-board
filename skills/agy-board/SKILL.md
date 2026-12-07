@@ -10,9 +10,10 @@ description: >-
 
 ## 常用工具
 
-- `board_open_workspace(project_id?, workspace_path?, view?)`: 打开左侧栏全屏「项目管理」工作台；传 `project_id="__all__"` 进入「全部项目总览」，`view` 支持 `today`/`gantt`/`board`/`list`/`backlog`/`sessions`/`swarms`。
-- `board_open_panel(project_id?, workspace_path?, view?)`: 打开或刷新右侧「项目甘特图」辅助面板（空参自动定位当前活跃 Antigravity 项目；传 `view="today"` 直达今日待办视图）。
+- `board_open_workspace(project_id?, workspace_path?, view?)`: 打开左侧栏全屏「项目管理」工作台；传 `project_id="__all__"` 进入「全部项目总览」，`view` 支持 `today`/`gantt`/`board`/`list`/`backlog`/`sessions`/`swarms`/`review`。
+- `board_open_panel(project_id?, workspace_path?, view?)`: 打开或刷新右侧「项目甘特图」辅助面板（空参自动定位当前活跃 Antigravity 项目；传 `view="today"` 或 `view="review"` 直达今日待办或复盘视图）。
 - `board_finish_day(action?, project_id?, task_ids?)`: 结束今日工作流，停止当前计时器并将未完成任务一键顺延到明天（`postpone_tomorrow`）或退回待办池（`move_to_backlog`）。
+- `board_generate_report(range?, project_id?, workspace_path?, include_git?, include_sessions?)`: 生成今日日报（`today`）、近 7 天周报（`7d`）或近 30 天复盘（`30d`）的统计指标与 Markdown 报告。
 - `board_sync_projects()`: 手动触发同步全部 Antigravity 项目与最近会话活跃度。
 - `board_list_swarms(project_id?, workspace_path?)`: 查看单项目或 `__all__` 全部项目下的原生 Swarm、成员状态、`workstreams` 工作流进度与告警。
 - `board_sync_swarm(swarm_id, project_id?)`: 将指定 Swarm 的 `workstreams`（或 Worker 成员）幂等同步到项目甘特图与看板任务，自动映射状态并保留手动排期。

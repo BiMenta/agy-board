@@ -113,7 +113,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称，或 '__all__' 查看全部项目总览"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应 Antigravity 项目"},
-                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "backlog", "sessions", "swarms"]},
+                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "backlog", "sessions", "swarms", "review"]},
             },
             "additionalProperties": False,
         },
@@ -135,7 +135,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应项目"},
-                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "sessions", "swarms"]},
+                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "sessions", "swarms", "review"]},
             },
             "additionalProperties": False,
         },
@@ -323,6 +323,28 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "board_generate_report",
+        "description": "生成今日日报、近 7 天周报或近 30 天复盘统计与 Markdown 报告，自动融合已完成任务、累计专注工时、项目投入占比、本地 Git 提交与 Antigravity 会话记录。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "range": {
+                    "type": "string",
+                    "enum": ["today", "7d", "30d"],
+                    "default": "7d",
+                    "description": "统计周期：today（今日日报）、7d（近7天周报）或 30d（近30天复盘）",
+                },
+                "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
+                "workspace_path": {"type": "string", "description": "可选：按工作区路径定位项目"},
+                "include_git": {"type": "boolean", "default": True, "description": "是否采集绑定工作区期间内的 Git 提交"},
+                "include_sessions": {"type": "boolean", "default": True, "description": "是否融合期间内的 Antigravity 会话记录"},
+                "include_in_progress": {"type": "boolean", "default": True, "description": "是否包含进行中与下一步计划"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
     # ----------------- App-only tools (hidden from model) -----------------
     {
@@ -567,6 +589,22 @@ TOOLS: list[dict[str, Any]] = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "board_app_review",
+        "description": "App-only: fetch review analytics, focus trends, project breakdown, and Markdown report.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "range": {"type": "string", "enum": ["today", "7d", "30d"], "default": "7d"},
+                "project_id": {"type": "string"},
+                "include_git": {"type": "boolean", "default": True},
+                "include_sessions": {"type": "boolean", "default": True},
+                "include_in_progress": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 _STDOUT_LOCK = threading.Lock()
@@ -681,6 +719,8 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
             f"今日工作已收尾：今日完成 {data.get('done_today', 0)} 项、累计专注 {mins} 分钟，"
             f"已将 {data.get('moved', 0)} 项未完成任务顺延至{target_label}。"
         )
+    if name == "board_generate_report":
+        return str(data.get("markdown_report") or "")
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -790,6 +830,15 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             action=str(args.get("action") or "postpone_tomorrow"),
             task_ids=args.get("task_ids"),
             project_id=args.get("project_id"),
+        )
+    if name == "board_generate_report":
+        return store.get_review_report(
+            range_key=str(args.get("range") or "7d"),
+            project_id=args.get("project_id"),
+            workspace_path=args.get("workspace_path"),
+            include_git=bool(args.get("include_git", True)),
+            include_sessions=bool(args.get("include_sessions", True)),
+            include_in_progress=bool(args.get("include_in_progress", True)),
         )
 
     # ---------------- App-only handlers ----------------
@@ -958,6 +1007,14 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         snap = store.get_snapshot(project_id=ret_pid)
         snap["postpone_result"] = res
         return snap
+    if name == "board_app_review":
+        return store.get_review_report(
+            range_key=str(args.get("range") or "7d"),
+            project_id=args.get("project_id"),
+            include_git=bool(args.get("include_git", True)),
+            include_sessions=bool(args.get("include_sessions", True)),
+            include_in_progress=bool(args.get("include_in_progress", True)),
+        )
 
     raise LookupError(f"Unknown tool: {name}")
 

@@ -662,6 +662,65 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             self.assertIsNone(brk_stop["preferences"]["active_timer"])
             self.assertEqual(brk_stop["today_stats"]["focus_seconds_today"], 0)
 
+    def test_review_analytics_git_commits_and_markdown_report(self) -> None:
+        from datetime import date, timedelta
+
+        today = date.today()
+        iso = lambda delta: (today + timedelta(days=delta)).isoformat()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo_dir = root / "sample_repo"
+            repo_dir.mkdir()
+            # Initialize a real local git repository with 1 commit today
+            subprocess.run(["git", "-C", str(repo_dir), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "dev@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Dev"], check=True, capture_output=True)
+            (repo_dir / "README.md").write_text("# Demo\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "feat: add weekly review engine"], check=True, capture_output=True)
+
+            store = KaneoStore(data_dir=root / "data", seed_demo=False, sync_agy=False)
+            p1 = store.create_project(name="核心服务", key="SRV", workspace_path=str(repo_dir))
+            p2 = store.create_project(name="研究论文", key="PAP")
+
+            t1 = store.create_task(project_id=p1["id"], title="完成复盘统计接口", status="todo", estimate_minutes=45, spent_seconds=2400)
+            store.update_task(t1["id"], {"status": "done"})
+            t2 = store.create_task(project_id=p2["id"], title="整理实验图表", status="in_progress", due_date=iso(1), estimate_minutes=30, spent_seconds=900)
+            store.set_preferences({"focus_daily": {iso(0): 3600, iso(-1): 1800, iso(-2): 1200}})
+
+            # Public MCP tool: board_generate_report (7d)
+            rep_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_generate_report", "arguments": {"range": "7d"}}},
+            )
+            self.assertFalse(rep_res.get("isError", False))
+            data = rep_res["structuredContent"]
+            self.assertEqual(data["range"], "7d")
+            self.assertEqual(len(data["daily_series"]), 7)
+            self.assertEqual(data["kpis"]["completed_count"], 1)
+            self.assertEqual(data["kpis"]["focus_seconds"], 6600)
+            self.assertGreaterEqual(data["kpis"]["streak_days"], 3)
+            self.assertEqual(data["kpis"]["git_commit_count"], 1)
+            self.assertEqual(len(data["project_breakdown"]), 2)
+            self.assertIn("SRV-1", data["markdown_report"])
+            self.assertIn("feat: add weekly review engine", data["markdown_report"])
+            self.assertIn("PAP-1", data["markdown_report"])
+
+            # App-only tool: board_app_review (today)
+            app_rep = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {"name": "board_app_review", "arguments": {"range": "today", "include_git": False}},
+                },
+            )["structuredContent"]
+            self.assertEqual(app_rep["range"], "today")
+            self.assertEqual(app_rep["kpis"]["focus_seconds"], 3600)
+            self.assertEqual(app_rep["kpis"]["git_commit_count"], 0)
+            self.assertIn("工作日报", app_rep["markdown_report"])
+            self.assertEqual(t2["task_key"], "PAP-1")
+
     def test_launcher_stdio_roundtrip(self) -> None:
         launcher = ROOT / "bin" / "agy-board-server"
         req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"

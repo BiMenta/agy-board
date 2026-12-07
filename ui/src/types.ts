@@ -4,7 +4,7 @@ export const INBOX_PROJECT_ID = "proj_inbox";
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
 export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
 export type ViewMode = "gantt" | "board" | "list";
-export type TabScope = "today" | "tasks" | "backlog" | "sessions" | "swarms";
+export type TabScope = "today" | "tasks" | "backlog" | "sessions" | "swarms" | "review";
 
 export interface LabelItem {
   name: string;
@@ -169,6 +169,7 @@ export interface Preferences {
   focus_daily?: Record<string, number>;
   pomodoro_minutes?: number;
   break_minutes?: number;
+  daily_capacity_minutes?: number;
   timer_sound?: boolean;
   [key: string]: unknown;
 }
@@ -265,6 +266,79 @@ export interface Snapshot {
     focus_seconds_today: number;
   };
   postpone_result?: { moved: number; today: string };
+}
+
+export type ReviewRange = "today" | "7d" | "30d";
+
+export interface ReviewDailyPoint {
+  date: string;
+  label: string;
+  weekday: string;
+  focus_seconds: number;
+  completed_count: number;
+  is_today: boolean;
+}
+
+export interface ReviewProjectBreakdown {
+  project_id: string;
+  project_name: string;
+  project_key: string;
+  project_color: string;
+  completed_count: number;
+  active_count: number;
+  focus_seconds: number;
+  estimate_minutes: number;
+  share_pct: number;
+}
+
+export interface ReviewGitCommit {
+  project_id: string;
+  project_name: string;
+  project_key: string;
+  branch: string;
+  hash: string;
+  date: string;
+  author: string;
+  subject: string;
+}
+
+export interface ReviewSessionItem {
+  conversation_id: string;
+  title: string;
+  date: string;
+  step_count: number;
+  status: string;
+  project_name: string;
+  project_key: string;
+}
+
+export interface ReviewReportData {
+  range: ReviewRange;
+  range_label: string;
+  start_date: string;
+  end_date: string;
+  today: string;
+  scope_name: string;
+  project_id: string;
+  kpis: {
+    completed_count: number;
+    created_count: number;
+    active_count: number;
+    overdue_count: number;
+    focus_seconds: number;
+    completion_rate: number;
+    streak_days: number;
+    git_commit_count: number;
+    session_count: number;
+  };
+  daily_series: ReviewDailyPoint[];
+  project_breakdown: ReviewProjectBreakdown[];
+  completed_tasks: Task[];
+  in_progress_tasks: Task[];
+  git_commits: ReviewGitCommit[];
+  sessions: ReviewSessionItem[];
+  markdown_report: string;
+  filename: string;
 }
 
 export const BOARD_STATUSES: TaskStatus[] = ["todo", "in_progress", "in_review", "done"];

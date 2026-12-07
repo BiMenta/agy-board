@@ -7,7 +7,7 @@ import { escapeHtml } from "./utils.js";
 export interface CommandPaletteOptions {
   snapshot: Snapshot;
   onSelectProject: (projectId: string, view?: string) => void;
-  onSelectView: (view: "today" | "gantt" | "board" | "list" | "backlog" | "sessions" | "swarms") => void;
+  onSelectView: (view: "today" | "gantt" | "board" | "list" | "backlog" | "sessions" | "swarms" | "review") => void;
   onOpenTask: (taskId: string, projectId: string) => void;
   onQuickCapture: (rawText: string, intoInbox: boolean) => Promise<void>;
   onToggleTimer: () => void;
@@ -83,6 +83,15 @@ export function openCommandPalette(host: HTMLElement, opts: CommandPaletteOption
         subtitle: `待整理 ${snapshot.inbox_stats?.pending ?? 0} 项`,
         shortcut: "I",
         run: () => opts.onSelectProject(INBOX_PROJECT_ID, "list"),
+      },
+      {
+        id: "nav-review",
+        group: "快捷操作",
+        icon: ICONS.chart,
+        title: "打开「复盘与周报」统计面板",
+        subtitle: "专注趋势图 · 项目占比 · 一键生成日报/周报 Markdown",
+        shortcut: "R",
+        run: () => opts.onSelectView("review"),
       },
       {
         id: "nav-all-gantt",
@@ -344,6 +353,7 @@ export function openShortcutsModal(host: HTMLElement): () => void {
     ["⌘K / Ctrl+K", "打开全局命令面板（跨项目搜任务 / 速记 / 切视图）"],
     ["T", "切换到「今日待办」专注视图"],
     ["I", "切换到「收集箱 · 日常」"],
+    ["R", "打开「复盘与周报」统计面板"],
     ["G / B / L", "切换甘特图 / 看板 / 清单视图"],
     ["N", "聚焦今日快录框（或打开新建任务弹窗）"],
     ["Space", "暂停当前计时器，或启动今日首条任务番茄钟"],

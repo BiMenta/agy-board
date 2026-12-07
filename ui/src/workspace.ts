@@ -8,12 +8,15 @@ import { ICONS } from "./icons.js";
 import { renderListView } from "./list.js";
 import { openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
 import { parseQuickInput } from "./quickparse.js";
+import { renderReviewView } from "./review.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import { classifyTodayTasks, openFinishDayModal, renderTodayView } from "./today.js";
 import type {
   ConversationItem,
   Project,
+  ReviewRange,
+  ReviewReportData,
   Snapshot,
   TabScope,
   Task,
@@ -44,6 +47,39 @@ let priorityFilter: TaskPriority | "" = "";
 let didInitialScroll = false;
 let activeDrawerClose: (() => void) | null = null;
 let openDrawerTaskId: string | null = null;
+let reviewData: ReviewReportData | null = null;
+let reviewLoading = false;
+let reviewRange: ReviewRange = "7d";
+let reviewIncludeGit = true;
+let reviewIncludeSessions = true;
+let reviewIncludeInProgress = true;
+let reviewLoadedKey = "";
+
+async function loadReviewData(force = false): Promise<void> {
+  if (!snap) return;
+  const key = `${snap.active_project_id}|${reviewRange}|${reviewIncludeGit}|${reviewIncludeSessions}|${reviewIncludeInProgress}`;
+  if (!force && (reviewLoading || (reviewLoadedKey === key && reviewData))) return;
+  reviewLoading = true;
+  if (tabScope === "review" && !reviewData) renderContentOnly();
+  try {
+    const res = await callAppTool<ReviewReportData>("board_app_review", {
+      range: reviewRange,
+      project_id: snap.active_project_id,
+      include_git: reviewIncludeGit,
+      include_sessions: reviewIncludeSessions,
+      include_in_progress: reviewIncludeInProgress,
+    });
+    if (res) {
+      reviewData = res;
+      reviewLoadedKey = key;
+    }
+  } catch (err) {
+    showToast(`生成复盘失败：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    reviewLoading = false;
+    if (tabScope === "review") renderContentOnly();
+  }
+}
 
 function isAllProjects(): boolean {
   return snap?.active_project_id === ALL_PROJECTS_ID;
@@ -105,6 +141,7 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
   }
   if (next.requested_view) {
     if (next.requested_view === "today") tabScope = "today";
+    else if (next.requested_view === "review") tabScope = "review";
     else if (next.requested_view === "backlog") tabScope = "backlog";
     else if (next.requested_view === "sessions") tabScope = "sessions";
     else if (next.requested_view === "swarms") tabScope = "swarms";
@@ -155,6 +192,7 @@ function renderSidebarProjects(): string {
   const todayRemaining = snap.today_stats?.remaining ?? 0;
   const inboxPending = snap.inbox_stats?.pending ?? 0;
   const isTodayGlobalActive = isAllProjects() && tabScope === "today";
+  const isReviewGlobalActive = isAllProjects() && tabScope === "review";
   const isInboxActive = snap.active_project_id === INBOX_PROJECT_ID;
 
   let html = `
@@ -168,7 +206,11 @@ function renderSidebarProjects(): string {
       <span class="sb-item-name">收集箱 · 日常</span>
       <span class="sb-item-count">${inboxPending}</span>
     </button>
-    <button type="button" class="sb-item ${isAllProjects() && tabScope !== "today" ? "is-active" : ""}" data-select-proj="${ALL_PROJECTS_ID}" style="margin-bottom:4px">
+    <button type="button" class="sb-item ${isReviewGlobalActive ? "is-active" : ""}" id="kw-open-review-all" title="专注趋势统计与一键日报/周报生成 (R)">
+      ${ICONS.chart}
+      <span class="sb-item-name">复盘与周报</span>
+    </button>
+    <button type="button" class="sb-item ${isAllProjects() && tabScope !== "today" && tabScope !== "review" ? "is-active" : ""}" data-select-proj="${ALL_PROJECTS_ID}" style="margin-bottom:4px">
       ${ICONS.layers}
       <span class="sb-item-name">全部项目总览</span>
       <span class="sb-item-count">${snap.total_stats.done}/${snap.total_stats.total}</span>
@@ -410,23 +452,26 @@ function renderAll(): void {
                 <button type="button" class="seg-btn ${tabScope === "backlog" ? "is-active" : ""}" data-scope="backlog">待办池${backlogCount ? ` (${backlogCount})` : ""}</button>
                 <button type="button" class="seg-btn ${tabScope === "sessions" ? "is-active" : ""}" data-scope="sessions">${ICONS.chat}<span>会话动态${convCount ? ` (${convCount})` : ""}</span></button>
                 <button type="button" class="seg-btn ${tabScope === "swarms" ? "is-active" : ""}" data-scope="swarms">${ICONS.swarm}<span>Swarm${swarmCount ? ` (${swarmCount})` : ""}</span></button>
+                <button type="button" class="seg-btn ${tabScope === "review" ? "is-active" : ""}" data-scope="review">${ICONS.chart}<span>复盘</span></button>
               </div>
               <span class="task-count-pill">${
-                tabScope === "today"
-                  ? `今日待办 ${todayCount} 项 · 已完成 ${todayBuckets.doneToday.length}`
-                  : tabScope === "swarms"
-                    ? `${swarmCount} 个 Swarm 团队`
-                    : tabScope === "sessions"
-                      ? `${convCount} 条 Antigravity 会话`
-                      : tabScope === "backlog"
-                        ? `${backlogCount} 项待办池任务`
-                        : `${nonBacklogCount} 项任务`
+                tabScope === "review"
+                  ? "专注统计与日报/周报"
+                  : tabScope === "today"
+                    ? `今日待办 ${todayCount} 项 · 已完成 ${todayBuckets.doneToday.length}`
+                    : tabScope === "swarms"
+                      ? `${swarmCount} 个 Swarm 团队`
+                      : tabScope === "sessions"
+                        ? `${convCount} 条 Antigravity 会话`
+                        : tabScope === "backlog"
+                          ? `${backlogCount} 项待办池任务`
+                          : `${nonBacklogCount} 项任务`
               }</span>
             </div>
 
             <div class="subbar-right">
               ${
-                tabScope !== "sessions" && tabScope !== "swarms"
+                tabScope !== "sessions" && tabScope !== "swarms" && tabScope !== "review"
                   ? `<div class="search-box">
                       ${ICONS.search}
                       <input id="kw-search" value="${escapeHtml(searchQuery)}" placeholder="搜索任务/项目/标签..." />
@@ -487,13 +532,25 @@ function renderAll(): void {
     }
   });
 
+  root.querySelector("#kw-open-review-all")?.addEventListener("click", async () => {
+    tabScope = "review";
+    if (!isAllProjects()) {
+      didInitialScroll = false;
+      await savePrefs({ active_project_id: ALL_PROJECTS_ID });
+      await refresh(ALL_PROJECTS_ID);
+    } else {
+      renderAll();
+    }
+    void loadReviewData(true);
+  });
+
   root.querySelector("#kw-cmdk")?.addEventListener("click", () => openWorkspaceCommandPalette());
 
   root.querySelectorAll<HTMLButtonElement>("[data-select-proj]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pid = btn.dataset.selectProj || "";
       if (!pid) return;
-      if (pid === ALL_PROJECTS_ID && tabScope === "today") {
+      if (pid === ALL_PROJECTS_ID && (tabScope === "today" || tabScope === "review")) {
         tabScope = "tasks";
         renderAll();
         return;
@@ -653,6 +710,28 @@ function renderContentOnly(): void {
     });
   };
 
+  if (tabScope === "review") {
+    void loadReviewData(false);
+    renderReviewView(content, {
+      data: reviewData,
+      loading: reviewLoading,
+      range: reviewRange,
+      includeGit: reviewIncludeGit,
+      includeSessions: reviewIncludeSessions,
+      includeInProgress: reviewIncludeInProgress,
+      onChangeParams: (next) => {
+        reviewRange = next.range;
+        reviewIncludeGit = next.includeGit;
+        reviewIncludeSessions = next.includeSessions;
+        reviewIncludeInProgress = next.includeInProgress;
+        void loadReviewData(true);
+      },
+      onRefresh: () => void loadReviewData(true),
+      onOpenTask: openDrawerFor,
+    });
+    return;
+  }
+
   if (tabScope === "today") {
     renderTodayView(content, {
       tasks,
@@ -667,6 +746,7 @@ function renderContentOnly(): void {
         Number((snap.preferences?.focus_daily || {})[snap.today] || 0),
       pomodoroMinutes: Number(snap.preferences?.pomodoro_minutes || 25),
       breakMinutes: Number(snap.preferences?.break_minutes || 5),
+      dailyCapacityMinutes: Number(snap.preferences?.daily_capacity_minutes || 360),
       timerSound: snap.preferences?.timer_sound !== false,
       onQuickCreate: actions.quickCreate,
       onToggleDone: actions.toggleDone,
@@ -676,6 +756,7 @@ function renderContentOnly(): void {
       onToggleSound: actions.toggleSound,
       onPullIntoToday: actions.pullIntoToday,
       onDeferTomorrow: actions.deferTomorrow,
+      onRescheduleToDate: actions.rescheduleToDate,
       onPostponeOverdue: actions.postponeOverdue,
       onCycleEstimate: actions.cycleEstimate,
       onFinishDay: actions.finishDay,
@@ -913,8 +994,9 @@ function openWorkspaceCommandPalette(): void {
       }
     },
     onSelectView: (v) => {
-      if (v === "today" || v === "backlog" || v === "sessions" || v === "swarms") {
+      if (v === "today" || v === "backlog" || v === "sessions" || v === "swarms" || v === "review") {
         tabScope = v;
+        if (v === "review") void loadReviewData(true);
       } else {
         tabScope = "tasks";
         viewMode = v;
@@ -1004,6 +1086,9 @@ window.addEventListener("keydown", (e) => {
   } else if (key === "i") {
     e.preventDefault();
     root.querySelector<HTMLButtonElement>("#kw-open-inbox")?.click();
+  } else if (key === "r") {
+    e.preventDefault();
+    root.querySelector<HTMLButtonElement>("#kw-open-review-all")?.click();
   } else if (key === "g") {
     e.preventDefault();
     tabScope = "tasks";

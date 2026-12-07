@@ -6,10 +6,20 @@ import { renderGanttView } from "./gantt.js";
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
 import { openProjectModal, openWorkspaceScanModal } from "./modals.js";
 import { parseQuickInput } from "./quickparse.js";
+import { renderReviewView } from "./review.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import { classifyTodayTasks, openFinishDayModal, renderTodayView } from "./today.js";
-import type { ConversationItem, Project, Snapshot, Task, TaskStatus, WorkspaceScanResult } from "./types.js";
+import type {
+  ConversationItem,
+  Project,
+  ReviewRange,
+  ReviewReportData,
+  Snapshot,
+  Task,
+  TaskStatus,
+  WorkspaceScanResult,
+} from "./types.js";
 import { ALL_PROJECTS_ID, ALL_STATUSES, INBOX_PROJECT_ID, STATUS_META } from "./types.js";
 import {
   addDays,
@@ -30,7 +40,7 @@ document.head.append(styleEl);
 const root = document.getElementById("app") as HTMLDivElement;
 const app = new App({ name: "Agy Board · 项目甘特图", version: "1.1.0" }, {});
 
-type AuxTab = "today" | "gantt" | "list" | "sessions" | "swarms";
+type AuxTab = "today" | "gantt" | "list" | "sessions" | "swarms" | "review";
 
 let snap: Snapshot | null = null;
 let auxTab: AuxTab = "gantt";
@@ -39,6 +49,39 @@ let showRail = true;
 let windowStart = "";
 let didInitialScroll = false;
 let openDrawerTaskId: string | null = null;
+let auxReviewData: ReviewReportData | null = null;
+let auxReviewLoading = false;
+let auxReviewRange: ReviewRange = "today";
+let auxReviewGit = true;
+let auxReviewSessions = true;
+let auxReviewWip = true;
+let auxReviewKey = "";
+
+async function loadAuxReview(force = false): Promise<void> {
+  if (!snap) return;
+  const key = `${snap.active_project_id}|${auxReviewRange}|${auxReviewGit}|${auxReviewSessions}|${auxReviewWip}`;
+  if (!force && (auxReviewLoading || (auxReviewKey === key && auxReviewData))) return;
+  auxReviewLoading = true;
+  if (auxTab === "review" && !auxReviewData) renderAll();
+  try {
+    const res = await callAppTool<ReviewReportData>("board_app_review", {
+      range: auxReviewRange,
+      project_id: snap.active_project_id,
+      include_git: auxReviewGit,
+      include_sessions: auxReviewSessions,
+      include_in_progress: auxReviewWip,
+    });
+    if (res) {
+      auxReviewData = res;
+      auxReviewKey = key;
+    }
+  } catch (err) {
+    showToast(`加载复盘失败：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    auxReviewLoading = false;
+    if (auxTab === "review") renderAll();
+  }
+}
 
 function isAllProjects(): boolean {
   return snap?.active_project_id === ALL_PROJECTS_ID;
@@ -80,7 +123,8 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
     next.requested_view === "gantt" ||
     next.requested_view === "list" ||
     next.requested_view === "sessions" ||
-    next.requested_view === "swarms"
+    next.requested_view === "swarms" ||
+    next.requested_view === "review"
   ) {
     auxTab = next.requested_view;
   }
@@ -384,6 +428,7 @@ function renderAll(): void {
               .join("")}
           </select>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-cmdk" title="打开命令面板与快速速记 (Cmd+K)">${ICONS.command}</button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm ${auxTab === "review" ? "is-active" : ""}" id="ka-review-btn" title="复盘统计与一键日报/周报" style="${auxTab === "review" ? "background:var(--k-surface-2);color:var(--k-text)" : ""}">${ICONS.chart}</button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-dispatch-swarm" title="多选任务派发给 Swarm 团队">${ICONS.swarm}</button>
           ${
             !allMode && proj?.workspace_path
@@ -406,7 +451,7 @@ function renderAll(): void {
       </header>
 
       ${
-        auxTab !== "today"
+        auxTab !== "today" && auxTab !== "review"
           ? `<div class="aux-quick-add">
               <input id="ka-quick-input" placeholder="添加任务到「${escapeHtml(proj?.name || snap.projects[0]?.name || "当前项目")}」（回车排期今天）..." />
               <button type="button" class="btn btn-primary btn-sm" id="ka-quick-btn">添加</button>
@@ -426,6 +471,11 @@ function renderAll(): void {
   });
 
   root.querySelector("#ka-cmdk")?.addEventListener("click", () => openAuxCommandPalette());
+  root.querySelector("#ka-review-btn")?.addEventListener("click", () => {
+    auxTab = auxTab === "review" ? "today" : "review";
+    renderAll();
+    if (auxTab === "review") void loadAuxReview(true);
+  });
   root.querySelector("#ka-scan")?.addEventListener("click", () => openScanForActive());
   root.querySelector("#ka-dispatch-swarm")?.addEventListener("click", () => {
     if (snap) openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
@@ -490,7 +540,27 @@ function renderAll(): void {
   });
 
   const content = root.querySelector<HTMLElement>("#ka-content")!;
-  if (auxTab === "today") {
+  if (auxTab === "review") {
+    void loadAuxReview(false);
+    renderReviewView(content, {
+      data: auxReviewData,
+      loading: auxReviewLoading,
+      range: auxReviewRange,
+      includeGit: auxReviewGit,
+      includeSessions: auxReviewSessions,
+      includeInProgress: auxReviewWip,
+      compact: true,
+      onChangeParams: (next) => {
+        auxReviewRange = next.range;
+        auxReviewGit = next.includeGit;
+        auxReviewSessions = next.includeSessions;
+        auxReviewWip = next.includeInProgress;
+        void loadAuxReview(true);
+      },
+      onRefresh: () => void loadAuxReview(true),
+      onOpenTask: openDrawerFor,
+    });
+  } else if (auxTab === "today") {
     renderTodayView(content, {
       tasks: snap.tasks,
       projects: snap.projects,
@@ -504,6 +574,7 @@ function renderAll(): void {
         Number((snap.preferences?.focus_daily || {})[snap.today] || 0),
       pomodoroMinutes: Number(snap.preferences?.pomodoro_minutes || 25),
       breakMinutes: Number(snap.preferences?.break_minutes || 5),
+      dailyCapacityMinutes: Number(snap.preferences?.daily_capacity_minutes || 360),
       timerSound: snap.preferences?.timer_sound !== false,
       compact: true,
       onQuickCreate: actions.quickCreate,
@@ -514,6 +585,7 @@ function renderAll(): void {
       onToggleSound: actions.toggleSound,
       onPullIntoToday: actions.pullIntoToday,
       onDeferTomorrow: actions.deferTomorrow,
+      onRescheduleToDate: actions.rescheduleToDate,
       onPostponeOverdue: actions.postponeOverdue,
       onCycleEstimate: actions.cycleEstimate,
       onFinishDay: actions.finishDay,
@@ -661,9 +733,10 @@ function openAuxCommandPalette(): void {
       }
     },
     onSelectView: (v) => {
-      if (v === "today" || v === "gantt" || v === "list" || v === "sessions" || v === "swarms") {
+      if (v === "today" || v === "gantt" || v === "list" || v === "sessions" || v === "swarms" || v === "review") {
         auxTab = v;
         renderAll();
+        if (v === "review") void loadAuxReview(true);
       } else if (v === "board" || v === "backlog") {
         auxTab = "list";
         renderAll();

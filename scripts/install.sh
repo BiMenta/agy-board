@@ -18,6 +18,7 @@ rsync -a --delete \
   --exclude '.pytest_cache' \
   --exclude 'tests' \
   --exclude 'scripts' \
+  --exclude 'docs' \
   --exclude '.DS_Store' \
   "$SRC_DIR/" "$TARGET_DIR/"
 

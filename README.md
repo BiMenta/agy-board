@@ -1,9 +1,44 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="Agy Board Logo" />
   <h1>Agy Board</h1>
-  <p><strong>Antigravity 本地项目管理与 AI 调度中枢（Kaneo 风格甘特图 · 看板 · 待办池 · Swarm 双向联动）</strong></p>
+  <p><strong>Antigravity 本地项目管理与 AI 调度中枢（今日待办专注清单 · Kaneo 风格甘特图 · 看板 · Swarm 双向联动）</strong></p>
   <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite | MIT License</p>
 </div>
+
+---
+
+## 界面预览
+
+> 以下截图基于理想多项目研发与科研工作流场景（`Agent Studio`、`PaperFlow`、`VisionLab`、`Design Kit`、`v1.3 开源发布`）实机渲染。
+
+### 1. 跨项目全局甘特图（拖拽排期 · 状态着色 · 前置依赖连线）
+
+![跨项目全局甘特图](docs/screenshots/gantt-portfolio-light.png)
+
+### 2. 今日待办专注视图（自动聚合 · 番茄钟计时 · 一键结束今日）
+
+![今日待办浅色模式](docs/screenshots/today-focus-light.png)
+
+<details>
+<summary>点击查看深色模式（Dark Theme）预览</summary>
+
+![今日待办深色模式](docs/screenshots/today-focus-dark.png)
+
+</details>
+
+### 3. 四列敏捷看板（待办 / 进行中 / 评审中 / 已完成）
+
+![四列敏捷看板](docs/screenshots/kanban-board-light.png)
+
+### 4. 原生 Swarm 多智能体团队联动监控（深色模式）
+
+![Swarm 多智能体团队联动监控](docs/screenshots/swarm-monitor-dark.png)
+
+### 5. 右侧辅助面板（对话旁随时操作今日待办与紧凑甘特图）
+
+| 右侧面板 · 今日待办 & 专注计时 | 右侧面板 · 紧凑甘特图 & 依赖连线 |
+| :---: | :---: |
+| <img src="docs/screenshots/auxpane-today-light.png" width="380" alt="右侧辅助面板今日待办" /> | <img src="docs/screenshots/auxpane-gantt-light.png" width="380" alt="右侧辅助面板紧凑甘特图" /> |
 
 ---
 
@@ -20,7 +55,11 @@
 3. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
    - **左侧边栏全屏工作台（`global` 入口 →「项目管理」）**：宽屏多项目管理界面，适合多周甘特图排期与多列看板。
    - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
-4. **Kaneo 风格极简甘特图与看板交互**
+4. **内置「今日待办 (Today)」专注执行视图**
+   - 自动跨全部项目（或单项目内）聚合**已逾期、今日排期、进行中/评审中**任务，支持回车极速添加与从待办池一键拉入今日。
+   - 内置**番茄钟 / 正计时**专注计时器（全屏工作台与右侧辅助面板跨端同步）、预计耗时与今日累计专注统计。
+   - 提供**「结束今日 (Finish Day)」**一键复盘与顺延工作流：将未完成任务顺延到明天（保留多天甘特图原有排期）或移回待办池。
+5. **Kaneo 风格极简甘特图与看板交互**
    - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
    - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
    - 支持周期翻页、日期选择器、**回到今天**高亮定位、时间轴缩放（紧凑 / 标准 / 宽松）、**极简灰 / 状态着色**风格切换、`blocked_by` 前置依赖连线，以及底部未排期任务托盘。
@@ -90,10 +129,11 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 | `board_scan_workspace` | 只读扫描项目工作区目录中的 Markdown 待办与 Git 分支/提交，可选一键导入 |
 | `board_list_projects` | 列出项目、工作区绑定与进度统计 |
 | `board_create_project` | 新建项目并可选绑定 `workspace_path` |
-| `board_list_tasks` | 按项目、工作区、状态、优先级或关键词查询任务 |
-| `board_create_task` | 创建任务并设置甘特图起止日期、标签、子任务与依赖 |
-| `board_update_task` | 按 `task_id` 或任务编号（如 `BICV-1`）更新状态或排期 |
+| `board_list_tasks` | 按项目、工作区、状态、优先级、关键词或 `today_only` 查询任务 |
+| `board_create_task` | 创建任务并设置甘特图起止日期、今日标记、预估耗时、标签、子任务与依赖 |
+| `board_update_task` | 按 `task_id` 或任务编号（如 `BICV-1`）更新状态、今日标记、耗时或排期 |
 | `board_delete_task` | 删除指定任务 |
+| `board_finish_day` | 结束今日工作流：停止计时器并将未完成任务一键顺延到明天或退回待办池 |
 | `board_export_project` | 导出为 JSON 或含 Mermaid 甘特图的 Markdown |
 
 ---
@@ -127,14 +167,15 @@ agy-board/
 ├── plugin.json                 # Antigravity 插件清单
 ├── mcp_config.json             # MCP Server 配置 (${PLUGIN_ROOT} / ${PLUGIN_DATA})
 ├── assets/logo.svg             # 矢量图标
+├── docs/screenshots/           # README 演示截图（多场景实机渲染）
 ├── bin/agy-board-server        # POSIX 启动脚本（自动探测 Python 3.10+）
 ├── server/
 │   ├── agy_sync.py             # Antigravity 项目发现、会话活跃度与工作区待办扫描（只读）
 │   ├── swarm_sync.py           # 原生 Swarm (members.json / view.json / board.jsonl) 解析（只读）
-│   ├── store.py                # SQLite 本地持久化、Swarm 同步与 JSON/Markdown 导入导出
+│   ├── store.py                # SQLite 本地持久化、今日待办/计时、Swarm 同步与导入导出
 │   └── mcp_server.py           # 零依赖 stdio JSON-RPC 2.0 MCP Server + MCP Apps 托管
 ├── ui/
-│   ├── src/                    # TypeScript 源码（甘特图、看板、清单、Swarm、抽屉、弹窗、双入口）
+│   ├── src/                    # TypeScript 源码（今日待办、甘特图、看板、清单、Swarm、抽屉、弹窗、双入口）
 │   ├── build.mjs               # esbuild 单文件 HTML 构建脚本
 │   └── dist/                   # 预构建单文件 MCP App (workspace.html / auxpane.html)
 ├── rules/AGENTS.md             # Antigravity & Swarm 自动协作规则

@@ -1,0 +1,917 @@
+import { ICONS, priorityBadgeHtml } from "./icons.js";
+import type { ActiveTimer, Project, Task, TaskPriority } from "./types.js";
+import { addDays, escapeHtml, formatDateRange, formatRelativeDue, parseIsoDate, showToast } from "./utils.js";
+
+export interface TodayViewOptions {
+  tasks: Task[];
+  projects: Project[];
+  activeProject: Project | null;
+  allProjectsMode: boolean;
+  today: string;
+  activeTimer: ActiveTimer | null;
+  focusSecondsToday: number;
+  pomodoroMinutes: number;
+  compact?: boolean;
+  onQuickCreate: (payload: {
+    title: string;
+    project_id?: string;
+    priority: TaskPriority;
+    estimate_minutes: number;
+  }) => Promise<void>;
+  onToggleDone: (task: Task, done: boolean) => Promise<void>;
+  onToggleTimer: (task: Task, mode: "pomodoro" | "stopwatch", pomodoroMinutes: number) => Promise<void>;
+  onStopTimer: () => Promise<void>;
+  onPullIntoToday: (task: Task) => Promise<void>;
+  onDeferTomorrow: (task: Task) => Promise<void>;
+  onPostponeOverdue: () => Promise<void>;
+  onCycleEstimate: (task: Task, nextMinutes: number) => Promise<void>;
+  onFinishDay: (action: "postpone_tomorrow" | "move_to_backlog", taskIds: string[]) => Promise<void>;
+  onOpenTask: (taskId: string) => void;
+  onSendToChat?: (task: Task) => void;
+}
+
+export interface TodayBuckets {
+  overdue: Task[];
+  today: Task[];
+  doneToday: Task[];
+  candidates: Task[];
+}
+
+const PRIO_WEIGHT: Record<TaskPriority, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  none: 4,
+};
+
+const ESTIMATE_CYCLE = [0, 15, 25, 45, 60, 90];
+
+// Module-level UI state so re-renders preserve user's expand/collapse & quick-add choices
+let preferredTimerMode: "pomodoro" | "stopwatch" = "pomodoro";
+let quickEstimate = 25;
+let quickPriority: TaskPriority = "medium";
+let quickProjectId = "";
+let candidatesOpen: boolean | null = null;
+let candidateFilter: "all" | "backlog" | "scheduled" = "all";
+let completedOpen = false;
+let liveTickId: number | null = null;
+let notifiedPomoKey = "";
+
+export function classifyTodayTasks(tasks: Task[], todayIso: string, runningTaskId?: string | null): TodayBuckets {
+  const overdue: Task[] = [];
+  const today: Task[] = [];
+  const doneToday: Task[] = [];
+  const candidates: Task[] = [];
+
+  for (const t of tasks) {
+    const st = t.status;
+    const due = t.due_date;
+    const start = t.start_date;
+    const planned = t.planned_today || null;
+    const compDate = (t.completed_at || "").slice(0, 10);
+    const updDate = (t.updated_at || "").slice(0, 10);
+
+    if (st === "done") {
+      if (compDate === todayIso || planned === todayIso || (due === todayIso && updDate === todayIso)) {
+        doneToday.push(t);
+      }
+      continue;
+    }
+
+    if (planned && planned > todayIso) {
+      candidates.push(t);
+      continue;
+    }
+
+    if (st !== "backlog" && due && due < todayIso) {
+      overdue.push(t);
+      continue;
+    }
+
+    if (
+      planned === todayIso ||
+      st === "in_progress" ||
+      st === "in_review" ||
+      due === todayIso ||
+      (start && due && start <= todayIso && todayIso <= due) ||
+      (start === todayIso && !due)
+    ) {
+      today.push(t);
+      continue;
+    }
+
+    candidates.push(t);
+  }
+
+  overdue.sort((a, b) => {
+    const ad = a.due_date || "";
+    const bd = b.due_date || "";
+    if (ad !== bd) return ad.localeCompare(bd);
+    return PRIO_WEIGHT[a.priority] - PRIO_WEIGHT[b.priority];
+  });
+
+  const stWeight: Record<string, number> = { in_progress: 0, in_review: 1, todo: 2, backlog: 3 };
+  today.sort((a, b) => {
+    const aRun = a.id === runningTaskId ? 0 : 1;
+    const bRun = b.id === runningTaskId ? 0 : 1;
+    if (aRun !== bRun) return aRun - bRun;
+    const asw = stWeight[a.status] ?? 2;
+    const bsw = stWeight[b.status] ?? 2;
+    if (asw !== bsw) return asw - bsw;
+    if (PRIO_WEIGHT[a.priority] !== PRIO_WEIGHT[b.priority]) {
+      return PRIO_WEIGHT[a.priority] - PRIO_WEIGHT[b.priority];
+    }
+    return a.position - b.position;
+  });
+
+  doneToday.sort((a, b) => (b.completed_at || b.updated_at || "").localeCompare(a.completed_at || a.updated_at || ""));
+
+  candidates.sort((a, b) => {
+    const aIsTodo = a.status === "todo" ? 0 : 1;
+    const bIsTodo = b.status === "todo" ? 0 : 1;
+    if (aIsTodo !== bIsTodo) return aIsTodo - bIsTodo;
+    if (PRIO_WEIGHT[a.priority] !== PRIO_WEIGHT[b.priority]) {
+      return PRIO_WEIGHT[a.priority] - PRIO_WEIGHT[b.priority];
+    }
+    return (a.due_date || "9999-99-99").localeCompare(b.due_date || "9999-99-99");
+  });
+
+  return { overdue, today, doneToday, candidates };
+}
+
+function formatChineseTodayHeading(iso: string): string {
+  const dt = parseIsoDate(iso);
+  const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  return `${dt.getMonth() + 1}月${dt.getDate()}日 · ${weekdays[dt.getDay()]}`;
+}
+
+function formatDurationShort(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(secs / 60);
+  if (mins === 0) return secs > 0 ? `${secs}s` : "0m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m}m`;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+function formatMinutesShort(mins: number): string {
+  if (mins <= 0) return "0m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m}m`;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+function formatClock(seconds: number): string {
+  const neg = seconds < 0;
+  const abs = Math.abs(Math.floor(seconds));
+  const h = Math.floor(abs / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  const s = abs % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const core = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  return neg ? `+${core}` : core;
+}
+
+function elapsedSince(startedAt: string): number {
+  const ts = Date.parse(startedAt);
+  if (!Number.isFinite(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / 1000));
+}
+
+function openFinishDayModal(
+  host: HTMLElement,
+  opts: {
+    unfinished: Task[];
+    doneCount: number;
+    focusSeconds: number;
+    tomorrowIso: string;
+    onConfirm: (action: "postpone_tomorrow" | "move_to_backlog", taskIds: string[]) => Promise<void>;
+  }
+): void {
+  const selected = new Set(opts.unfinished.map((t) => t.id));
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+
+  const render = () => {
+    const focusText = formatDurationShort(opts.focusSeconds);
+    backdrop.innerHTML = `
+      <div class="modal" role="dialog" aria-label="结束今日复盘" style="width:min(500px, calc(100vw - 24px))">
+        <div class="modal-head">
+          <span class="modal-title" style="display:inline-flex;align-items:center;gap:7px">
+            ${ICONS.moonCheck}<span>结束今日复盘</span>
+          </span>
+          <button type="button" class="btn btn-ghost btn-icon" id="kf-close">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <div class="finish-summary-grid">
+            <div class="finish-stat-box">
+              <div class="finish-stat-num">${opts.doneCount}</div>
+              <div class="finish-stat-label">今日已完成</div>
+            </div>
+            <div class="finish-stat-box">
+              <div class="finish-stat-num">${escapeHtml(focusText)}</div>
+              <div class="finish-stat-label">今日累计专注</div>
+            </div>
+            <div class="finish-stat-box">
+              <div class="finish-stat-num">${opts.unfinished.length}</div>
+              <div class="finish-stat-label">待顺延事项</div>
+            </div>
+          </div>
+
+          ${
+            opts.unfinished.length
+              ? `
+            <div class="field">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <label>选择要处理的未完成任务（${selected.size}/${opts.unfinished.length}）</label>
+                <button type="button" class="btn btn-ghost btn-sm" id="kf-toggle-all" style="height:22px;font-size:11px">
+                  ${selected.size === opts.unfinished.length ? "取消全选" : "全选"}
+                </button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto">
+                ${opts.unfinished
+                  .map(
+                    (t) => `<label class="scan-row" style="cursor:pointer;align-items:center">
+                      <input type="checkbox" data-kf-id="${escapeHtml(t.id)}" ${selected.has(t.id) ? "checked" : ""} />
+                      <span class="card-key">${escapeHtml(t.task_key)}</span>
+                      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">${escapeHtml(t.title)}</span>
+                      ${t.project_name ? `<span class="proj-pill">${escapeHtml(t.project_name)}</span>` : ""}
+                    </label>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `
+              : `<div style="padding:10px 12px;border-radius:8px;background:var(--k-sidebar);border:1px solid var(--k-border-subtle);font-size:12.5px;color:var(--k-text-2)">
+                  今天所有待办都已完成，好好休息！
+                </div>`
+          }
+        </div>
+        <div class="modal-foot" style="justify-content:space-between">
+          <div>
+            ${
+              opts.unfinished.length
+                ? `<button type="button" class="btn btn-sm" id="kf-backlog" ${selected.size === 0 ? "disabled" : ""}>移回待办池</button>`
+                : ""
+            }
+          </div>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn" id="kf-cancel">${opts.unfinished.length ? "取消" : "关闭"}</button>
+            ${
+              opts.unfinished.length
+                ? `<button type="button" class="btn btn-primary" id="kf-tomorrow" ${selected.size === 0 ? "disabled" : ""}>
+                    ${ICONS.arrowRight}<span>顺延到明天 (${escapeHtml(opts.tomorrowIso.slice(5))})</span>
+                  </button>`
+                : ""
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    backdrop.querySelector("#kf-close")?.addEventListener("click", close);
+    backdrop.querySelector("#kf-cancel")?.addEventListener("click", close);
+    backdrop.querySelector("#kf-toggle-all")?.addEventListener("click", () => {
+      if (selected.size === opts.unfinished.length) selected.clear();
+      else opts.unfinished.forEach((t) => selected.add(t.id));
+      render();
+    });
+    backdrop.querySelectorAll<HTMLInputElement>("[data-kf-id]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const id = cb.dataset.kfId || "";
+        if (cb.checked) selected.add(id);
+        else selected.delete(id);
+        render();
+      });
+    });
+
+    const submit = async (action: "postpone_tomorrow" | "move_to_backlog") => {
+      const ids = [...selected];
+      if (!ids.length) return;
+      close();
+      await opts.onConfirm(action, ids);
+    };
+    backdrop.querySelector("#kf-tomorrow")?.addEventListener("click", () => void submit("postpone_tomorrow"));
+    backdrop.querySelector("#kf-backlog")?.addEventListener("click", () => void submit("move_to_backlog"));
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  const close = () => {
+    window.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  window.addEventListener("keydown", onKey);
+  host.append(backdrop);
+  render();
+}
+
+export function renderTodayView(container: HTMLElement, opts: TodayViewOptions): void {
+  if (liveTickId !== null) {
+    window.clearInterval(liveTickId);
+    liveTickId = null;
+  }
+
+  const {
+    tasks,
+    projects,
+    activeProject,
+    allProjectsMode,
+    today,
+    activeTimer,
+    focusSecondsToday,
+    pomodoroMinutes,
+    compact = false,
+  } = opts;
+
+  if (activeTimer?.mode) {
+    preferredTimerMode = activeTimer.mode;
+  }
+
+  const runningTaskId = activeTimer?.task_id || null;
+  const runningTask = runningTaskId ? tasks.find((t) => t.id === runningTaskId) || null : null;
+  const buckets = classifyTodayTasks(tasks, today, runningTaskId);
+  const unfinishedAll = [...buckets.overdue, ...buckets.today];
+  const totalTodayScope = unfinishedAll.length + buckets.doneToday.length;
+  const progressPct = totalTodayScope > 0 ? Math.round((buckets.doneToday.length / totalTodayScope) * 100) : 0;
+
+  // Estimate remaining across unfinished tasks (in seconds for live accuracy)
+  const baseRemainingSec = unfinishedAll.reduce((acc, t) => {
+    const estSec = (t.estimate_minutes || 0) * 60;
+    if (estSec <= 0) return acc;
+    const spent = t.spent_seconds || 0;
+    return acc + Math.max(0, estSec - spent);
+  }, 0);
+  const hasAnyEstimate = unfinishedAll.some((t) => (t.estimate_minutes || 0) > 0);
+  const initElapsed = activeTimer ? elapsedSince(activeTimer.started_at) : 0;
+
+  // Default quick-add target project when in All Projects mode
+  if (!quickProjectId || !projects.some((p) => p.id === quickProjectId)) {
+    const activeAgy = projects.find((p) => p.is_active_agy);
+    quickProjectId = activeProject?.id || activeAgy?.id || projects[0]?.id || "";
+  }
+
+  // Auto-open candidates picker when Today is empty so user can pull tasks with 1 click
+  const showCandidatesOpen = candidatesOpen !== null ? candidatesOpen : unfinishedAll.length === 0;
+
+  const filteredCandidates = buckets.candidates.filter((t) => {
+    if (candidateFilter === "backlog") return t.status === "backlog";
+    if (candidateFilter === "scheduled") return Boolean(t.start_date || t.due_date || t.planned_today);
+    return true;
+  });
+
+  const renderTaskCard = (t: Task, section: "overdue" | "today" | "done") => {
+    const isTiming = runningTaskId === t.id && Boolean(activeTimer);
+    const isDone = section === "done";
+    const estMin = t.estimate_minutes || 0;
+    const spentSec = (t.spent_seconds || 0) + (isTiming ? initElapsed : 0);
+    const subDone = t.subtasks.filter((s) => s.done).length;
+    const dueInfo = formatRelativeDue(t.due_date, today);
+    const showDateChip =
+      section === "overdue"
+        ? dueInfo
+        : t.start_date && t.due_date && t.start_date !== t.due_date
+          ? { text: formatDateRange(t.start_date, t.due_date), overdue: false }
+          : null;
+
+    let progressBarPct = 0;
+    if (isTiming && activeTimer) {
+      if (estMin > 0) {
+        progressBarPct = Math.min(100, Math.round((spentSec / (estMin * 60)) * 100));
+      } else if (activeTimer.mode === "pomodoro") {
+        progressBarPct = Math.min(100, Math.round((initElapsed / (activeTimer.pomodoro_minutes * 60)) * 100));
+      } else {
+        progressBarPct = Math.min(100, Math.round(((initElapsed % 1800) / 1800) * 100));
+      }
+    } else if (estMin > 0 && spentSec > 0 && !isDone) {
+      progressBarPct = Math.min(100, Math.round((spentSec / (estMin * 60)) * 100));
+    }
+
+    const timeReadout = (() => {
+      if (isTiming || spentSec >= 60) {
+        const spentTxt = formatDurationShort(spentSec);
+        return estMin > 0 ? `${spentTxt} / ${formatMinutesShort(estMin)}` : spentTxt;
+      }
+      if (estMin > 0) return formatMinutesShort(estMin);
+      return "";
+    })();
+
+    return `
+      <div class="today-card ${isTiming ? "is-timing" : ""} ${isDone ? "is-done" : ""} ${section === "overdue" ? "is-overdue" : ""}" data-td-open="${escapeHtml(t.id)}">
+        <button type="button" class="today-check ${isDone ? "is-checked" : ""}" data-td-check="${escapeHtml(t.id)}" title="${isDone ? "取消完成" : "标记完成"}">
+          ${ICONS.check}
+        </button>
+
+        ${
+          !isDone
+            ? `<button type="button" class="today-play ${isTiming ? "is-playing" : ""}" data-td-timer="${escapeHtml(t.id)}" title="${isTiming ? "暂停专注计时" : "开始专注计时"}">
+                ${isTiming ? ICONS.pause : ICONS.play}
+              </button>`
+            : ""
+        }
+
+        <div class="today-card-main">
+          <div class="today-card-title">${escapeHtml(t.title)}</div>
+          <div class="today-card-meta">
+            ${
+              allProjectsMode && t.project_name
+                ? `<span class="proj-pill"><span class="sb-dot" style="width:6px;height:6px;background:${escapeHtml(t.project_color || "#18181b")}"></span>${escapeHtml(t.project_name)}</span>`
+                : ""
+            }
+            <span class="card-key">${escapeHtml(t.task_key)}</span>
+            ${t.status === "in_review" ? `<span class="meta-chip" style="color:var(--k-warn)">评审中</span>` : ""}
+            ${t.priority === "urgent" || t.priority === "high" ? priorityBadgeHtml(t.priority) : ""}
+            ${
+              showDateChip
+                ? `<span class="meta-chip ${showDateChip.overdue ? "is-overdue" : ""}">${escapeHtml(showDateChip.text)}</span>`
+                : ""
+            }
+            ${
+              t.subtasks.length
+                ? `<span class="meta-chip">${ICONS.checkSquare}<span>${subDone}/${t.subtasks.length}</span></span>`
+                : ""
+            }
+            ${t.labels
+              .slice(0, compact ? 1 : 3)
+              .map(
+                (l) => `<span class="label-chip"><span class="label-dot" style="background:${escapeHtml(l.color)}"></span>${escapeHtml(l.name)}</span>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="today-card-right">
+          ${
+            !isDone
+              ? `<button type="button" class="today-time-btn ${timeReadout ? "" : "is-empty"}" data-td-est="${escapeHtml(t.id)}" title="点击快速切换预计耗时 (15m / 25m / 45m / 1h)">
+                  ${isTiming ? `<span data-td-task-spent="${escapeHtml(t.id)}">${escapeHtml(timeReadout || "计时中")}</span>` : escapeHtml(timeReadout || "+预估")}
+                </button>`
+              : timeReadout
+                ? `<span class="today-time-static">${escapeHtml(timeReadout)}</span>`
+                : ""
+          }
+          ${
+            section === "overdue"
+              ? `<button type="button" class="btn btn-sm today-hover-btn" data-td-pull="${escapeHtml(t.id)}" title="顺延到今天">今日</button>`
+              : !isDone
+                ? `<button type="button" class="btn btn-ghost btn-icon btn-sm today-hover-btn" data-td-defer="${escapeHtml(t.id)}" title="推迟到明天">${ICONS.arrowRight}</button>`
+                : ""
+          }
+          ${
+            !isDone && opts.onSendToChat
+              ? `<button type="button" class="btn btn-ghost btn-icon btn-sm today-hover-btn" data-td-chat="${escapeHtml(t.id)}" title="交给当前对话 Agent 处理">${ICONS.spark}</button>`
+              : ""
+          }
+        </div>
+
+        ${
+          progressBarPct > 0
+            ? `<div class="today-card-bar"><div class="today-card-bar-fill ${isTiming ? "is-live" : ""}" ${isTiming ? 'data-timer-bar="1"' : ""} style="width:${progressBarPct}%"></div></div>`
+            : ""
+        }
+      </div>
+    `;
+  };
+
+  const renderActiveFocusPill = () => {
+    if (!activeTimer) {
+      return `
+        <div class="today-mode-seg" title="选择专注计时模式">
+          <button type="button" class="seg-btn ${preferredTimerMode === "pomodoro" ? "is-active" : ""}" data-td-mode="pomodoro">番茄 ${pomodoroMinutes}m</button>
+          <button type="button" class="seg-btn ${preferredTimerMode === "stopwatch" ? "is-active" : ""}" data-td-mode="stopwatch">正计时</button>
+        </div>
+      `;
+    }
+    const clockDisplay =
+      activeTimer.mode === "pomodoro"
+        ? formatClock(activeTimer.pomodoro_minutes * 60 - initElapsed)
+        : formatClock(initElapsed);
+    const labelTitle = runningTask?.title || activeTimer.task_key || "专注中";
+
+    return `
+      <div class="today-focus-pill">
+        <span class="today-pulse"></span>
+        <span class="today-focus-pill-title" title="${escapeHtml(labelTitle)}">${escapeHtml(labelTitle)}</span>
+        <span class="today-focus-pill-clock" data-timer-clock="1">${escapeHtml(clockDisplay)}</span>
+        <button type="button" class="today-focus-pill-stop" id="kt-stop-timer" title="暂停并保存本次专注时间">${ICONS.pause}</button>
+      </div>
+    `;
+  };
+
+  const liveFocusTotal = focusSecondsToday + initElapsed;
+  const liveRemainingSec =
+    runningTask && (runningTask.estimate_minutes || 0) > 0
+      ? Math.max(0, baseRemainingSec - Math.min(initElapsed, Math.max(0, (runningTask.estimate_minutes || 0) * 60 - (runningTask.spent_seconds || 0))))
+      : baseRemainingSec;
+
+  const tomorrowIso = addDays(today, 1);
+
+  container.innerHTML = `
+    <div class="today-wrap ${compact ? "is-compact" : ""}">
+      <div class="today-inner">
+        <header class="today-hero">
+          <div class="today-hero-top">
+            <div class="today-hero-title">
+              <span class="today-sun-badge">${ICONS.sun}</span>
+              <div>
+                <div class="today-h1-row">
+                  <h2>今日待办</h2>
+                  <span class="today-date-label">${escapeHtml(formatChineseTodayHeading(today))}</span>
+                </div>
+                ${
+                  !compact
+                    ? `<div class="today-sub-scope">${
+                        allProjectsMode
+                          ? `跨全部 ${projects.length} 个项目自动聚合今日排期、进行中与逾期事项`
+                          : `当前聚焦项目：${escapeHtml(activeProject?.name || "")}`
+                      }</div>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="today-hero-right">${renderActiveFocusPill()}</div>
+          </div>
+
+          <div class="today-stats-row">
+            <span class="today-stat-chip">
+              ${ICONS.clock}
+              <span>剩余预估</span>
+              <strong data-timer-remaining="1">${hasAnyEstimate ? `~${formatDurationShort(liveRemainingSec)}` : "未设"}</strong>
+            </span>
+            <span class="today-stat-chip">
+              <span class="today-stat-dot" style="background:var(--k-info)"></span>
+              <span>今日专注</span>
+              <strong data-timer-working="1">${escapeHtml(formatDurationShort(liveFocusTotal))}</strong>
+            </span>
+            <span class="today-stat-chip">
+              <span class="today-stat-dot" style="background:var(--k-ok)"></span>
+              <span>进度</span>
+              <strong>${buckets.doneToday.length}/${totalTodayScope}</strong>
+            </span>
+          </div>
+
+          <div class="today-progress-track">
+            <div class="today-progress-fill" style="width:${progressPct}%"></div>
+          </div>
+        </header>
+
+        <div class="today-quick-card">
+          <div class="today-quick-row">
+            <span class="today-quick-plus">${ICONS.plus}</span>
+            <input id="kt-quick-input" class="today-quick-input" placeholder="添加今日待办，按回车立即创建..." autocomplete="off" />
+            <button type="button" class="btn btn-primary btn-sm" id="kt-quick-add">添加</button>
+          </div>
+          <div class="today-quick-opts">
+            ${
+              allProjectsMode && projects.length > 0
+                ? `<select class="filter-select today-mini-sel" id="kt-quick-proj" title="归属项目">
+                    ${projects
+                      .map(
+                        (p) =>
+                          `<option value="${escapeHtml(p.id)}" ${p.id === quickProjectId ? "selected" : ""}>${p.is_active_agy ? "● " : ""}${escapeHtml(p.name)}</option>`
+                      )
+                      .join("")}
+                  </select>`
+                : ""
+            }
+            <select class="filter-select today-mini-sel" id="kt-quick-est" title="预计耗时">
+              <option value="0" ${quickEstimate === 0 ? "selected" : ""}>预估：无</option>
+              <option value="15" ${quickEstimate === 15 ? "selected" : ""}>15m</option>
+              <option value="25" ${quickEstimate === 25 ? "selected" : ""}>25m</option>
+              <option value="45" ${quickEstimate === 45 ? "selected" : ""}>45m</option>
+              <option value="60" ${quickEstimate === 60 ? "selected" : ""}>1h</option>
+              <option value="90" ${quickEstimate === 90 ? "selected" : ""}>1.5h</option>
+              <option value="120" ${quickEstimate === 120 ? "selected" : ""}>2h</option>
+            </select>
+            <select class="filter-select today-mini-sel" id="kt-quick-prio" title="优先级">
+              <option value="urgent" ${quickPriority === "urgent" ? "selected" : ""}>紧急</option>
+              <option value="high" ${quickPriority === "high" ? "selected" : ""}>高优</option>
+              <option value="medium" ${quickPriority === "medium" ? "selected" : ""}>中优</option>
+              <option value="low" ${quickPriority === "low" ? "selected" : ""}>低优</option>
+            </select>
+          </div>
+        </div>
+
+        ${
+          buckets.overdue.length
+            ? `<section class="today-section">
+                <div class="today-section-head">
+                  <div class="today-section-title is-danger">
+                    ${ICONS.alert}
+                    <span>已逾期 (${buckets.overdue.length})</span>
+                  </div>
+                  <button type="button" class="btn btn-sm" id="kt-postpone-overdue">全部顺延到今天</button>
+                </div>
+                <div class="today-list">${buckets.overdue.map((t) => renderTaskCard(t, "overdue")).join("")}</div>
+              </section>`
+            : ""
+        }
+
+        <section class="today-section">
+          <div class="today-section-head">
+            <div class="today-section-title">
+              ${ICONS.sun}
+              <span>今日聚焦 (${buckets.today.length})</span>
+            </div>
+          </div>
+          ${
+            buckets.today.length
+              ? `<div class="today-list">${buckets.today.map((t) => renderTaskCard(t, "today")).join("")}</div>`
+              : `<div class="today-empty-card">
+                  ${
+                    buckets.doneToday.length > 0 && buckets.overdue.length === 0
+                      ? `<div class="today-empty-title">今日待办已全部完成</div>
+                         <div class="today-empty-sub">今天完成了 ${buckets.doneToday.length} 项任务，累计专注 ${escapeHtml(formatDurationShort(liveFocusTotal))}。可以从下方挑入新任务，或直接收尾今日。</div>`
+                      : `<div class="today-empty-title">今天还没有待办事项</div>
+                         <div class="today-empty-sub">在上方输入框按回车随手添加，或从下方待办池一键拉入今天。</div>`
+                  }
+                </div>`
+          }
+        </section>
+
+        ${
+          buckets.candidates.length
+            ? `<section class="today-section">
+                <button type="button" class="today-collapse-head" id="kt-toggle-cand">
+                  <span style="display:inline-flex;align-items:center;gap:6px">
+                    <span class="today-chev ${showCandidatesOpen ? "is-open" : ""}">${ICONS.chevRight}</span>
+                    ${ICONS.inbox}
+                    <span>从项目 / 待办池挑入今日 (${buckets.candidates.length})</span>
+                  </span>
+                </button>
+                ${
+                  showCandidatesOpen
+                    ? `<div class="today-cand-panel">
+                        <div class="today-cand-filters">
+                          <button type="button" class="today-pill-btn ${candidateFilter === "all" ? "is-active" : ""}" data-cand-filter="all">全部 (${buckets.candidates.length})</button>
+                          <button type="button" class="today-pill-btn ${candidateFilter === "backlog" ? "is-active" : ""}" data-cand-filter="backlog">待办池 (${buckets.candidates.filter((t) => t.status === "backlog").length})</button>
+                          <button type="button" class="today-pill-btn ${candidateFilter === "scheduled" ? "is-active" : ""}" data-cand-filter="scheduled">后续排期 (${buckets.candidates.filter((t) => Boolean(t.start_date || t.due_date || t.planned_today)).length})</button>
+                        </div>
+                        <div class="today-cand-list">
+                          ${
+                            filteredCandidates.length
+                              ? filteredCandidates
+                                  .slice(0, 30)
+                                  .map((t) => {
+                                    const deferredTomorrow = t.planned_today && t.planned_today > today;
+                                    return `<div class="today-cand-row" data-td-open="${escapeHtml(t.id)}">
+                                      <div class="today-cand-main">
+                                        <span class="card-key">${escapeHtml(t.task_key)}</span>
+                                        <span class="today-cand-title">${escapeHtml(t.title)}</span>
+                                      </div>
+                                      <div class="today-cand-right">
+                                        ${allProjectsMode && t.project_name ? `<span class="proj-pill">${escapeHtml(t.project_name)}</span>` : ""}
+                                        ${deferredTomorrow ? `<span class="meta-chip">已推至 ${escapeHtml((t.planned_today || "").slice(5))}</span>` : ""}
+                                        ${t.status === "backlog" ? `<span class="meta-chip">待办池</span>` : ""}
+                                        <button type="button" class="btn btn-sm today-pull-btn" data-td-pull="${escapeHtml(t.id)}">${ICONS.plus}<span>今日</span></button>
+                                      </div>
+                                    </div>`;
+                                  })
+                                  .join("")
+                              : `<div style="padding:10px;font-size:12px;color:var(--k-muted);text-align:center">当前筛选下暂无候选任务</div>`
+                          }
+                        </div>
+                      </div>`
+                    : ""
+                }
+              </section>`
+            : ""
+        }
+
+        ${
+          buckets.doneToday.length
+            ? `<section class="today-section">
+                <button type="button" class="today-collapse-head" id="kt-toggle-done">
+                  <span style="display:inline-flex;align-items:center;gap:6px">
+                    <span class="today-chev ${completedOpen ? "is-open" : ""}">${ICONS.chevRight}</span>
+                    <span>今日已完成 (${buckets.doneToday.length})</span>
+                  </span>
+                </button>
+                ${
+                  completedOpen
+                    ? `<div class="today-list" style="margin-top:6px">${buckets.doneToday.map((t) => renderTaskCard(t, "done")).join("")}</div>`
+                    : ""
+                }
+              </section>`
+            : ""
+        }
+
+        <footer class="today-finish-bar">
+          <button type="button" class="btn btn-primary today-finish-btn" id="kt-finish-day">
+            ${ICONS.moonCheck}
+            <span>结束今日${unfinishedAll.length ? ` · 处理剩余 ${unfinishedAll.length} 项` : ""}</span>
+          </button>
+        </footer>
+      </div>
+    </div>
+  `;
+
+  // ---------------- Event Wiring ----------------
+  const findTask = (id: string | undefined) => (id ? tasks.find((t) => t.id === id) : undefined);
+
+  const submitQuickAdd = async () => {
+    const inp = container.querySelector<HTMLInputElement>("#kt-quick-input");
+    const title = inp?.value.trim() || "";
+    if (!title) return;
+    if (inp) inp.value = "";
+    const targetPid = allProjectsMode ? quickProjectId || projects[0]?.id : activeProject?.id;
+    await opts.onQuickCreate({
+      title,
+      project_id: targetPid,
+      priority: quickPriority,
+      estimate_minutes: quickEstimate,
+    });
+  };
+
+  container.querySelector("#kt-quick-add")?.addEventListener("click", () => void submitQuickAdd());
+  container.querySelector<HTMLInputElement>("#kt-quick-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void submitQuickAdd();
+    }
+  });
+  container.querySelector<HTMLSelectElement>("#kt-quick-proj")?.addEventListener("change", (e) => {
+    quickProjectId = (e.target as HTMLSelectElement).value;
+  });
+  container.querySelector<HTMLSelectElement>("#kt-quick-est")?.addEventListener("change", (e) => {
+    quickEstimate = Number((e.target as HTMLSelectElement).value) || 0;
+  });
+  container.querySelector<HTMLSelectElement>("#kt-quick-prio")?.addEventListener("change", (e) => {
+    quickPriority = (e.target as HTMLSelectElement).value as TaskPriority;
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      preferredTimerMode = btn.dataset.tdMode === "stopwatch" ? "stopwatch" : "pomodoro";
+      renderTodayView(container, opts);
+    });
+  });
+
+  container.querySelector("#kt-stop-timer")?.addEventListener("click", () => void opts.onStopTimer());
+  container.querySelector("#kt-postpone-overdue")?.addEventListener("click", () => void opts.onPostponeOverdue());
+
+  container.querySelector("#kt-toggle-cand")?.addEventListener("click", () => {
+    candidatesOpen = !showCandidatesOpen;
+    renderTodayView(container, opts);
+  });
+  container.querySelectorAll<HTMLButtonElement>("[data-cand-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      candidateFilter = (btn.dataset.candFilter as "all" | "backlog" | "scheduled") || "all";
+      candidatesOpen = true;
+      renderTodayView(container, opts);
+    });
+  });
+
+  container.querySelector("#kt-toggle-done")?.addEventListener("click", () => {
+    completedOpen = !completedOpen;
+    renderTodayView(container, opts);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-check]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdCheck);
+      if (task) void opts.onToggleDone(task, task.status !== "done");
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-timer]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdTimer);
+      if (!task) return;
+      if (runningTaskId === task.id && activeTimer) {
+        void opts.onStopTimer();
+      } else {
+        void opts.onToggleTimer(task, preferredTimerMode, pomodoroMinutes);
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-est]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdEst);
+      if (!task) return;
+      const cur = task.estimate_minutes || 0;
+      const idx = ESTIMATE_CYCLE.indexOf(cur);
+      const nextMin = ESTIMATE_CYCLE[(idx + 1) % ESTIMATE_CYCLE.length];
+      void opts.onCycleEstimate(task, nextMin);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-pull]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdPull);
+      if (task) void opts.onPullIntoToday(task);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-defer]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdDefer);
+      if (task) void opts.onDeferTomorrow(task);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-td-chat]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const task = findTask(btn.dataset.tdChat);
+      if (task && opts.onSendToChat) opts.onSendToChat(task);
+    });
+  });
+
+  container.querySelectorAll<HTMLElement>("[data-td-open]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("button, input, select")) return;
+      if (el.dataset.tdOpen) opts.onOpenTask(el.dataset.tdOpen);
+    });
+  });
+
+  container.querySelector("#kt-finish-day")?.addEventListener("click", () => {
+    const liveSecs = focusSecondsToday + (activeTimer ? elapsedSince(activeTimer.started_at) : 0);
+    openFinishDayModal(document.body, {
+      unfinished: unfinishedAll,
+      doneCount: buckets.doneToday.length,
+      focusSeconds: liveSecs,
+      tomorrowIso,
+      onConfirm: opts.onFinishDay,
+    });
+  });
+
+  // ---------------- Live 1s In-Place Timer Tick ----------------
+  if (activeTimer) {
+    const startedAt = activeTimer.started_at;
+    const mode = activeTimer.mode;
+    const pomoSecs = activeTimer.pomodoro_minutes * 60;
+    const taskBaseSpent = runningTask?.spent_seconds || 0;
+    const taskEstMin = runningTask?.estimate_minutes || 0;
+    const pomoSessionKey = `${activeTimer.task_id}:${startedAt}`;
+
+    liveTickId = window.setInterval(() => {
+      if (!container.isConnected) {
+        if (liveTickId !== null) window.clearInterval(liveTickId);
+        liveTickId = null;
+        return;
+      }
+      const elap = elapsedSince(startedAt);
+      const clockEl = container.querySelector<HTMLElement>("[data-timer-clock]");
+      if (clockEl) {
+        if (mode === "pomodoro") {
+          const rem = pomoSecs - elap;
+          clockEl.textContent = formatClock(rem);
+          clockEl.classList.toggle("is-overtime", rem < 0);
+          if (rem <= 0 && notifiedPomoKey !== pomoSessionKey) {
+            notifiedPomoKey = pomoSessionKey;
+            showToast(`番茄钟完成！可点击暂停休息一下`);
+          }
+        } else {
+          clockEl.textContent = formatClock(elap);
+        }
+      }
+
+      const workEl = container.querySelector<HTMLElement>("[data-timer-working]");
+      if (workEl) {
+        workEl.textContent = formatDurationShort(focusSecondsToday + elap);
+      }
+
+      if (hasAnyEstimate && taskEstMin > 0) {
+        const remEl = container.querySelector<HTMLElement>("[data-timer-remaining]");
+        if (remEl) {
+          const delta = Math.min(elap, Math.max(0, taskEstMin * 60 - taskBaseSpent));
+          remEl.textContent = `~${formatDurationShort(Math.max(0, baseRemainingSec - delta))}`;
+        }
+      }
+
+      const taskSpentEl = container.querySelector<HTMLElement>(`[data-td-task-spent="${activeTimer.task_id}"]`);
+      if (taskSpentEl) {
+        const totalTaskSec = taskBaseSpent + elap;
+        taskSpentEl.textContent =
+          taskEstMin > 0
+            ? `${formatDurationShort(totalTaskSec)} / ${formatMinutesShort(taskEstMin)}`
+            : formatDurationShort(totalTaskSec);
+      }
+
+      const barEl = container.querySelector<HTMLElement>("[data-timer-bar]");
+      if (barEl) {
+        const pct =
+          taskEstMin > 0
+            ? Math.min(100, Math.round(((taskBaseSpent + elap) / (taskEstMin * 60)) * 100))
+            : mode === "pomodoro"
+              ? Math.min(100, Math.round((elap / pomoSecs) * 100))
+              : Math.min(100, Math.round(((elap % 1800) / 1800) * 100));
+        barEl.style.width = `${pct}%`;
+      }
+    }, 1000);
+  }
+}

@@ -1,11 +1,12 @@
 {
   "name": "agy-board",
   "displayName": "Agy Board",
-  "version": "1.2.0",
-  "description": "Kaneo-inspired local project management, interactive Gantt chart, Kanban board, and native Swarm two-way hub for Antigravity.",
+  "version": "1.3.0",
+  "description": "Kaneo-inspired local project management, Today focus to-do with Pomodoro timer, interactive Gantt chart, Kanban board, and native Swarm two-way hub for Antigravity.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/BiMenta/agy-board",
   "suggestedPrompts": [
+    "打开今日待办视图，帮我梳理今天要推进的任务",
     "同步我的全部 Antigravity 项目并打开全局甘特图总览",
     "查看各项目的原生 Swarm 运行状态并同步到甘特图",
     "扫描当前项目的 TODO 与 Git 状态，并把待办排期到甘特图"

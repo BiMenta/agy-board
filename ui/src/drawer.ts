@@ -122,6 +122,14 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
               <label for="kd-due">截止日期</label>
               <input class="input" type="date" id="kd-due" value="${escapeHtml(draft.due_date || "")}" />
             </div>
+            <div class="field">
+              <label for="kd-estimate">预计耗时 (分钟)</label>
+              <input class="input" type="number" min="0" max="1440" step="5" id="kd-estimate" value="${draft.estimate_minutes || ""}" placeholder="如 25 / 45" />
+            </div>
+            <div class="field">
+              <label for="kd-planned-today">今日固定 / 顺延日期${draft.spent_seconds ? ` · 已专注 ${Math.floor(draft.spent_seconds / 60)}m` : ""}</label>
+              <input class="input" type="date" id="kd-planned-today" value="${escapeHtml(draft.planned_today || "")}" />
+            </div>
           </div>
 
           <div class="field">
@@ -255,6 +263,17 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
     backdrop.querySelector<HTMLInputElement>("#kd-due")?.addEventListener("change", (e) => {
       draft.due_date = (e.target as HTMLInputElement).value || null;
       void persist({ start_date: draft.start_date, due_date: draft.due_date });
+    });
+
+    backdrop.querySelector<HTMLInputElement>("#kd-estimate")?.addEventListener("change", (e) => {
+      const val = Math.max(0, Math.min(1440, parseInt((e.target as HTMLInputElement).value || "0", 10) || 0));
+      draft.estimate_minutes = val;
+      void persist({ estimate_minutes: val });
+    });
+
+    backdrop.querySelector<HTMLInputElement>("#kd-planned-today")?.addEventListener("change", (e) => {
+      draft.planned_today = (e.target as HTMLInputElement).value || null;
+      void persist({ planned_today: draft.planned_today });
     });
 
     backdrop.querySelector<HTMLInputElement>("#kd-assignee")?.addEventListener("change", (e) => {

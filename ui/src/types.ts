@@ -3,7 +3,7 @@ export const ALL_PROJECTS_ID = "__all__";
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
 export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
 export type ViewMode = "gantt" | "board" | "list";
-export type TabScope = "tasks" | "backlog" | "sessions" | "swarms";
+export type TabScope = "today" | "tasks" | "backlog" | "sessions" | "swarms";
 
 export interface LabelItem {
   name: string;
@@ -71,6 +71,10 @@ export interface Task {
   linked_conversation_id: string;
   linked_swarm_id?: string;
   linked_workstream_id?: string;
+  planned_today?: string | null;
+  estimate_minutes?: number;
+  spent_seconds?: number;
+  completed_at?: string;
   position: number;
   created_at: string;
   updated_at: string;
@@ -116,12 +120,31 @@ export interface WorkspaceScanResult {
   git_repos: GitRepoInfo[];
 }
 
+export interface ActiveTimer {
+  task_id: string;
+  task_key?: string;
+  started_at: string;
+  mode: "pomodoro" | "stopwatch";
+  pomodoro_minutes: number;
+}
+
+export interface TodayStats {
+  overdue: number;
+  today: number;
+  remaining: number;
+  done_today: number;
+  focus_seconds_today: number;
+}
+
 export interface Preferences {
   active_project_id: string;
   view_mode: ViewMode;
   bar_style: "kaneo" | "status";
   day_width: number;
   show_dependencies: boolean;
+  active_timer?: ActiveTimer | null;
+  focus_daily?: Record<string, number>;
+  pomodoro_minutes?: number;
   [key: string]: unknown;
 }
 
@@ -188,6 +211,7 @@ export interface SwarmItem {
 export interface Snapshot {
   projects: Project[];
   total_stats: ProjectStats;
+  today_stats?: TodayStats;
   active_project_id: string;
   active_agy_project_id: string;
   requested_workspace_path?: string;
@@ -204,6 +228,14 @@ export interface Snapshot {
   sync_result?: { discovered: number; added: number; updated: number };
   import_result?: { imported: number; skipped: number };
   swarm_sync_result?: { swarm_id: string; created: number; updated: number };
+  finish_day_result?: {
+    action: string;
+    moved: number;
+    tomorrow: string;
+    done_today: number;
+    focus_seconds_today: number;
+  };
+  postpone_result?: { moved: number; today: string };
 }
 
 export const BOARD_STATUSES: TaskStatus[] = ["todo", "in_progress", "in_review", "done"];

@@ -52,6 +52,9 @@ TASK_SCHEMA_PROPS: dict[str, Any] = {
     "priority": {"type": "string", "enum": list(VALID_PRIORITIES), "description": "优先级：urgent/high/medium/low/none"},
     "start_date": {"type": ["string", "null"], "description": "开始日期 (YYYY-MM-DD) 或 null"},
     "due_date": {"type": ["string", "null"], "description": "截止日期 (YYYY-MM-DD) 或 null"},
+    "planned_today": {"type": ["string", "null"], "description": "今日待办固定/顺延日期 (YYYY-MM-DD) 或 null"},
+    "estimate_minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "预计耗时（分钟）"},
+    "spent_seconds": {"type": "integer", "minimum": 0, "description": "已专注累计秒数"},
     "assignee": {"type": "string", "description": "负责人名称"},
     "labels": {
         "type": "array",
@@ -106,7 +109,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称，或 '__all__' 查看全部项目总览"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应 Antigravity 项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "backlog", "sessions", "swarms"]},
+                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "backlog", "sessions", "swarms"]},
             },
             "additionalProperties": False,
         },
@@ -128,7 +131,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
                 "workspace_path": {"type": "string", "description": "可选：当前工作区绝对路径，自动匹配对应项目"},
-                "view": {"type": "string", "enum": ["gantt", "board", "list", "sessions", "swarms"]},
+                "view": {"type": "string", "enum": ["today", "gantt", "board", "list", "sessions", "swarms"]},
             },
             "additionalProperties": False,
         },
@@ -232,6 +235,7 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "关键词搜索"},
                 "scheduled_only": {"type": "boolean", "default": False},
                 "include_backlog": {"type": "boolean", "default": True},
+                "today_only": {"type": "boolean", "default": False, "description": "仅返回今日待办与已逾期未完成任务"},
             },
             "additionalProperties": False,
         },
@@ -291,6 +295,29 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "board_finish_day",
+        "description": "结束今日工作流：停止当前专注计时器，将今日未完成及逾期任务一键顺延到明天（或退回待办池），并汇总今日完成与专注数据。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["postpone_tomorrow", "move_to_backlog"],
+                    "default": "postpone_tomorrow",
+                    "description": "未完成任务处理方式：顺延到明天或移回待办池",
+                },
+                "project_id": {"type": "string", "description": "可选：仅处理指定项目，不填或 '__all__' 处理全部项目"},
+                "task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：仅处理指定的任务 ID 或 task_key 列表",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     # ----------------- App-only tools (hidden from model) -----------------
     {
@@ -489,6 +516,51 @@ TOOLS: list[dict[str, Any]] = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "board_app_timer",
+        "description": "App-only: start or stop the Today focus/pomodoro timer.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["start", "stop"]},
+                "task_id": {"type": "string"},
+                "mode": {"type": "string", "enum": ["pomodoro", "stopwatch"]},
+                "pomodoro_minutes": {"type": "integer", "minimum": 5, "maximum": 120},
+                "return_project_id": {"type": "string"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "board_app_finish_day",
+        "description": "App-only: finish today by postponing unfinished tasks to tomorrow or backlog.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["postpone_tomorrow", "move_to_backlog"]},
+                "task_ids": {"type": "array", "items": {"type": "string"}},
+                "project_id": {"type": "string"},
+                "return_project_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "board_app_postpone_overdue",
+        "description": "App-only: move all overdue tasks in scope to today.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "return_project_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 _STDOUT_LOCK = threading.Lock()
@@ -596,6 +668,13 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
         return f"已保存任务 {t.get('task_key')}: {t.get('title')} [{STATUS_LABELS_ZH.get(t.get('status', ''), t.get('status', ''))}]{dr}"
     if name == "board_export_project":
         return data.get("content", "")
+    if name == "board_finish_day":
+        mins = int(data.get("focus_seconds_today", 0)) // 60
+        target_label = "明天" if data.get("action") == "postpone_tomorrow" else "待办池"
+        return (
+            f"今日工作已收尾：今日完成 {data.get('done_today', 0)} 项、累计专注 {mins} 分钟，"
+            f"已将 {data.get('moved', 0)} 项未完成任务顺延至{target_label}。"
+        )
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -664,6 +743,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             query=args.get("query"),
             scheduled_only=bool(args.get("scheduled_only", False)),
             include_backlog=bool(args.get("include_backlog", True)),
+            today_only=bool(args.get("today_only", False)),
         )
         return {"tasks": tasks, "count": len(tasks)}
     if name == "board_create_task":
@@ -681,6 +761,9 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             subtasks=args.get("subtasks"),
             blocked_by=args.get("blocked_by"),
             linked_files=args.get("linked_files"),
+            planned_today=args.get("planned_today"),
+            estimate_minutes=args.get("estimate_minutes"),
+            spent_seconds=args.get("spent_seconds"),
         )
         return {"task": task}
     if name == "board_update_task":
@@ -693,6 +776,12 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
     if name == "board_export_project":
         return store.export_data(
             fmt=str(args.get("format") or "markdown"),
+            project_id=args.get("project_id"),
+        )
+    if name == "board_finish_day":
+        return store.finish_day(
+            action=str(args.get("action") or "postpone_tomorrow"),
+            task_ids=args.get("task_ids"),
             project_id=args.get("project_id"),
         )
 
@@ -790,6 +879,9 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
                 subtasks=args.get("subtasks"),
                 blocked_by=args.get("blocked_by"),
                 linked_files=args.get("linked_files"),
+                planned_today=args.get("planned_today"),
+                estimate_minutes=args.get("estimate_minutes"),
+                spent_seconds=args.get("spent_seconds"),
             )
         ret_pid = args.get("return_project_id") or task["project_id"]
         snap = store.get_snapshot(project_id=ret_pid)
@@ -820,6 +912,33 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         )
         snap = store.get_snapshot(project_id=res.get("active_project_id") or args.get("target_project_id"))
         snap["import_result"] = res
+        return snap
+    if name == "board_app_timer":
+        res = store.toggle_focus_timer(
+            action=str(args["action"]),
+            task_id=args.get("task_id"),
+            mode=args.get("mode"),
+            pomodoro_minutes=args.get("pomodoro_minutes"),
+        )
+        ret_pid = args.get("return_project_id") or (res.get("task") or {}).get("project_id")
+        snap = store.get_snapshot(project_id=ret_pid)
+        snap["timer_result"] = res
+        return snap
+    if name == "board_app_finish_day":
+        res = store.finish_day(
+            action=str(args.get("action") or "postpone_tomorrow"),
+            task_ids=args.get("task_ids"),
+            project_id=args.get("project_id"),
+        )
+        ret_pid = args.get("return_project_id") or args.get("project_id")
+        snap = store.get_snapshot(project_id=ret_pid)
+        snap["finish_day_result"] = res
+        return snap
+    if name == "board_app_postpone_overdue":
+        res = store.postpone_overdue_to_today(project_id=args.get("project_id"))
+        ret_pid = args.get("return_project_id") or args.get("project_id")
+        snap = store.get_snapshot(project_id=ret_pid)
+        snap["postpone_result"] = res
         return snap
 
     raise LookupError(f"Unknown tool: {name}")

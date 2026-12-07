@@ -264,6 +264,10 @@ class KaneoStore:
                     linked_conversation_id TEXT NOT NULL DEFAULT '',
                     linked_swarm_id TEXT NOT NULL DEFAULT '',
                     linked_workstream_id TEXT NOT NULL DEFAULT '',
+                    planned_today TEXT,
+                    estimate_minutes INTEGER NOT NULL DEFAULT 0,
+                    spent_seconds INTEGER NOT NULL DEFAULT 0,
+                    completed_at TEXT NOT NULL DEFAULT '',
                     position REAL NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -295,9 +299,18 @@ class KaneoStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN linked_swarm_id TEXT NOT NULL DEFAULT ''")
             if "linked_workstream_id" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN linked_workstream_id TEXT NOT NULL DEFAULT ''")
+            if "planned_today" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN planned_today TEXT")
+            if "estimate_minutes" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN estimate_minutes INTEGER NOT NULL DEFAULT 0")
+            if "spent_seconds" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN spent_seconds INTEGER NOT NULL DEFAULT 0")
+            if "completed_at" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT NOT NULL DEFAULT ''")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_agy ON projects(agy_project_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_swarm ON tasks(linked_swarm_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_planned_today ON tasks(planned_today)")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -564,6 +577,10 @@ class KaneoStore:
             "linked_conversation_id": row["linked_conversation_id"] or "",
             "linked_swarm_id": row["linked_swarm_id"] or "",
             "linked_workstream_id": row["linked_workstream_id"] or "",
+            "planned_today": row["planned_today"],
+            "estimate_minutes": int(row["estimate_minutes"] or 0),
+            "spent_seconds": int(row["spent_seconds"] or 0),
+            "completed_at": row["completed_at"] or "",
             "position": float(row["position"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -584,6 +601,9 @@ class KaneoStore:
             "bar_style": "kaneo",
             "day_width": 44,
             "show_dependencies": True,
+            "active_timer": None,
+            "focus_daily": {},
+            "pomodoro_minutes": 25,
         }
         with self._lock, self._connect() as conn:
             for row in conn.execute("SELECT key, value_json FROM preferences"):
@@ -911,6 +931,7 @@ class KaneoStore:
         query: str | None = None,
         scheduled_only: bool = False,
         include_backlog: bool = True,
+        today_only: bool = False,
     ) -> list[dict[str, Any]]:
         resolved_pid: str | None = None
         if project_id == ALL_PROJECTS_ID:
@@ -965,7 +986,51 @@ class KaneoStore:
                 or q in str(t.get("project_name", "")).lower()
                 or any(q in lbl.get("name", "").lower() for lbl in t["labels"])
             ]
+        if today_only:
+            today_iso = date.today().isoformat()
+            tasks = [t for t in tasks if self._is_task_for_today_or_overdue(t, today_iso)]
         return tasks
+
+    @staticmethod
+    def _classify_today_task(task: dict[str, Any], today_iso: str) -> str:
+        """Classify a task relative to today: 'overdue' | 'today' | 'done_today' | 'candidate' | 'done_other'."""
+        st = task.get("status") or "todo"
+        due = task.get("due_date")
+        start = task.get("start_date")
+        planned = task.get("planned_today")
+        completed_at = str(task.get("completed_at") or "")
+        updated_at = str(task.get("updated_at") or "")
+
+        if st == "done":
+            if (
+                completed_at[:10] == today_iso
+                or planned == today_iso
+                or (due == today_iso and updated_at[:10] == today_iso)
+            ):
+                return "done_today"
+            return "done_other"
+
+        # Explicitly deferred to a future date (e.g. via "Push to Tomorrow" or "Finish Day")
+        if planned and planned > today_iso:
+            return "candidate"
+
+        if st != "backlog" and due and due < today_iso:
+            return "overdue"
+
+        if (
+            planned == today_iso
+            or st in ("in_progress", "in_review")
+            or due == today_iso
+            or (start and due and start <= today_iso <= due)
+            or (start == today_iso and not due)
+        ):
+            return "today"
+
+        return "candidate"
+
+    @classmethod
+    def _is_task_for_today_or_overdue(cls, task: dict[str, Any], today_iso: str) -> bool:
+        return cls._classify_today_task(task, today_iso) in ("overdue", "today")
 
     def get_task(self, task_id_or_key: str) -> dict[str, Any] | None:
         needle = task_id_or_key.strip()
@@ -1002,6 +1067,9 @@ class KaneoStore:
         linked_conversation_id: str = "",
         linked_swarm_id: str = "",
         linked_workstream_id: str = "",
+        planned_today: str | None = None,
+        estimate_minutes: int | None = None,
+        spent_seconds: int | None = None,
     ) -> dict[str, Any]:
         clean_title = title.strip()
         if not clean_title:
@@ -1012,8 +1080,11 @@ class KaneoStore:
             raise ValueError(f"Invalid priority {priority!r}. Expected one of {VALID_PRIORITIES}.")
         s_date = _validate_date(start_date, "start_date")
         d_date = _validate_date(due_date, "due_date")
+        p_today = _validate_date(planned_today, "planned_today")
         if s_date and d_date and s_date > d_date:
             s_date, d_date = d_date, s_date
+        est_min = max(0, min(int(estimate_minutes or 0), 24 * 60))
+        spent_sec = max(0, int(spent_seconds or 0))
 
         target_pid = None if project_id == ALL_PROJECTS_ID else project_id
         resolved_pid = self.resolve_project_id(
@@ -1063,8 +1134,9 @@ class KaneoStore:
                     status, priority, start_date, due_date, assignee,
                     labels_json, subtasks_json, blocked_by_json, linked_files_json,
                     linked_conversation_id, linked_swarm_id, linked_workstream_id,
+                    planned_today, estimate_minutes, spent_seconds, completed_at,
                     position, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -1085,6 +1157,10 @@ class KaneoStore:
                     (linked_conversation_id or "").strip()[:120],
                     (linked_swarm_id or "").strip()[:120],
                     (linked_workstream_id or "").strip()[:120],
+                    p_today,
+                    est_min,
+                    spent_sec,
+                    now if status == "done" else "",
                     position,
                     now,
                     now,
@@ -1157,7 +1233,33 @@ class KaneoStore:
         if "position" in patch and patch["position"] is not None:
             position = float(patch["position"])
 
+        planned_today = existing["planned_today"]
+        if "planned_today" in patch:
+            planned_today = _validate_date(patch["planned_today"], "planned_today")
+
+        estimate_minutes = existing["estimate_minutes"]
+        if "estimate_minutes" in patch and patch["estimate_minutes"] is not None:
+            estimate_minutes = max(0, min(int(patch["estimate_minutes"]), 24 * 60))
+
+        spent_seconds = existing["spent_seconds"]
+        if "spent_seconds" in patch and patch["spent_seconds"] is not None:
+            spent_seconds = max(0, int(patch["spent_seconds"]))
+
         now = _now_iso()
+        completed_at = existing.get("completed_at") or ""
+        if status == "done" and existing["status"] != "done":
+            completed_at = now
+        elif status != "done" and existing["status"] == "done":
+            completed_at = ""
+
+        # If completing a task that currently owns the running focus timer, commit & stop it cleanly.
+        if status == "done" and existing["status"] != "done":
+            active_timer = self.get_preferences().get("active_timer")
+            if isinstance(active_timer, dict) and active_timer.get("task_id") == existing["id"]:
+                res_stop = self.toggle_focus_timer("stop")
+                if res_stop.get("task") and "spent_seconds" not in patch:
+                    spent_seconds = int(res_stop["task"]["spent_seconds"])
+
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -1165,7 +1267,8 @@ class KaneoStore:
                     title = ?, description = ?, status = ?, priority = ?,
                     start_date = ?, due_date = ?, assignee = ?,
                     labels_json = ?, subtasks_json = ?, blocked_by_json = ?,
-                    linked_files_json = ?, position = ?, updated_at = ?
+                    linked_files_json = ?, planned_today = ?, estimate_minutes = ?,
+                    spent_seconds = ?, completed_at = ?, position = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1180,6 +1283,10 @@ class KaneoStore:
                     json.dumps(subtasks, ensure_ascii=False),
                     json.dumps(blocked_by, ensure_ascii=False),
                     json.dumps(linked_files, ensure_ascii=False),
+                    planned_today,
+                    estimate_minutes,
+                    spent_seconds,
+                    completed_at,
                     position,
                     now,
                     existing["id"],
@@ -1196,11 +1303,221 @@ class KaneoStore:
         existing = self.get_task(task_id_or_key)
         if not existing:
             raise ValueError(f"Task not found: {task_id_or_key}")
+        active_timer = self.get_preferences().get("active_timer")
+        if isinstance(active_timer, dict) and active_timer.get("task_id") == existing["id"]:
+            self.set_preferences({"active_timer": None})
         now = _now_iso()
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM tasks WHERE id = ?", (existing["id"],))
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, existing["project_id"]))
         return {"deleted": True, "task_id": existing["id"], "task_key": existing["task_key"]}
+
+    # ------------------------------------------------------------------
+    # Today Focus Timer & Daily Workflow (Finish Day / Postpone Overdue)
+    # ------------------------------------------------------------------
+    def _commit_running_timer(self, *, now_dt: datetime | None = None) -> tuple[dict[str, Any] | None, int]:
+        """Stop any running focus timer and persist elapsed seconds to the task and daily log."""
+        now_utc = now_dt or datetime.now(timezone.utc).replace(microsecond=0)
+        prefs = self.get_preferences()
+        timer = prefs.get("active_timer")
+        if not isinstance(timer, dict) or not timer.get("task_id"):
+            return (None, 0)
+
+        tid = str(timer["task_id"])
+        elapsed = 0
+        started_raw = str(timer.get("started_at") or "")
+        if started_raw:
+            try:
+                started_dt = datetime.fromisoformat(started_raw)
+                if started_dt.tzinfo is None:
+                    started_dt = started_dt.replace(tzinfo=timezone.utc)
+                elapsed = max(0, int((now_utc - started_dt).total_seconds()))
+                # Cap runaway overnight idle timers at 12 hours to protect stats
+                elapsed = min(elapsed, 12 * 3600)
+            except ValueError:
+                elapsed = 0
+
+        today_iso = date.today().isoformat()
+        daily = dict(prefs.get("focus_daily") or {}) if isinstance(prefs.get("focus_daily"), dict) else {}
+        if elapsed > 0:
+            daily[today_iso] = int(daily.get(today_iso) or 0) + elapsed
+            # Prune daily focus records older than 30 days
+            cutoff = (date.today() - timedelta(days=30)).isoformat()
+            daily = {k: int(v) for k, v in daily.items() if isinstance(k, str) and k >= cutoff}
+
+        updated_task: dict[str, Any] | None = None
+        now_iso = now_utc.isoformat()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+            if row is not None:
+                new_spent = int(row["spent_seconds"] or 0) + elapsed
+                conn.execute(
+                    "UPDATE tasks SET spent_seconds = ?, updated_at = ? WHERE id = ?",
+                    (new_spent, now_iso, tid),
+                )
+                prow = conn.execute(
+                    "SELECT id, name, key, color FROM projects WHERE id = ?", (row["project_id"],)
+                ).fetchone()
+                row2 = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+                if row2 is not None:
+                    updated_task = self._row_to_task(row2, dict(prow) if prow else None)
+
+        self.set_preferences({"active_timer": None, "focus_daily": daily})
+        return (updated_task, elapsed)
+
+    def toggle_focus_timer(
+        self,
+        action: str,
+        task_id: str | None = None,
+        *,
+        mode: str | None = None,
+        pomodoro_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        act = (action or "").strip().lower()
+        if act not in {"start", "stop"}:
+            raise ValueError("Timer action must be 'start' or 'stop'.")
+
+        with self._lock:
+            if act == "stop":
+                stopped_task, elapsed = self._commit_running_timer()
+                return {
+                    "action": "stop",
+                    "elapsed_seconds": elapsed,
+                    "task": stopped_task,
+                    "active_timer": None,
+                }
+
+            if not task_id:
+                raise ValueError("task_id is required to start timer.")
+            target = self.get_task(task_id)
+            if not target:
+                raise ValueError(f"Task not found: {task_id}")
+
+            # Stop existing timer first (even if same task, to restart cleanly)
+            prev_task, prev_elapsed = self._commit_running_timer()
+
+            prefs = self.get_preferences()
+            pomo_min = (
+                max(5, min(int(pomodoro_minutes), 120))
+                if pomodoro_minutes is not None
+                else int(prefs.get("pomodoro_minutes") or 25)
+            )
+            timer_mode = mode if mode in {"pomodoro", "stopwatch"} else "pomodoro"
+            today_iso = date.today().isoformat()
+
+            # Promote todo/backlog to in_progress & pin into today when focus starts
+            patch: dict[str, Any] = {}
+            if target["status"] in ("todo", "backlog"):
+                patch["status"] = "in_progress"
+            if not self._is_task_for_today_or_overdue(target, today_iso):
+                patch["planned_today"] = today_iso
+            if patch:
+                target = self.update_task(target["id"], patch)
+
+            active_timer = {
+                "task_id": target["id"],
+                "task_key": target["task_key"],
+                "started_at": _now_iso(),
+                "mode": timer_mode,
+                "pomodoro_minutes": pomo_min,
+            }
+            self.set_preferences({"active_timer": active_timer, "pomodoro_minutes": pomo_min})
+            return {
+                "action": "start",
+                "task": target,
+                "previous_task": prev_task,
+                "previous_elapsed_seconds": prev_elapsed,
+                "active_timer": active_timer,
+            }
+
+    def postpone_overdue_to_today(self, project_id: str | None = None) -> dict[str, Any]:
+        today_iso = date.today().isoformat()
+        tasks = self.list_tasks(project_id=project_id or ALL_PROJECTS_ID)
+        overdue = [t for t in tasks if self._classify_today_task(t, today_iso) == "overdue"]
+        moved: list[dict[str, Any]] = []
+        for t in overdue:
+            s_date = t["start_date"]
+            if s_date and s_date > today_iso:
+                s_date = today_iso
+            updated = self.update_task(
+                t["id"],
+                {"start_date": s_date, "due_date": today_iso, "planned_today": today_iso},
+            )
+            moved.append(updated)
+        return {"moved": len(moved), "today": today_iso, "tasks": moved}
+
+    def finish_day(
+        self,
+        action: str = "postpone_tomorrow",
+        *,
+        task_ids: list[str] | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        act = (action or "postpone_tomorrow").strip().lower()
+        if act not in {"postpone_tomorrow", "move_to_backlog"}:
+            raise ValueError("finish_day action must be 'postpone_tomorrow' or 'move_to_backlog'.")
+
+        today = date.today()
+        today_iso = today.isoformat()
+        tomorrow_iso = (today + timedelta(days=1)).isoformat()
+
+        # Commit any active focus timer first
+        self._commit_running_timer()
+
+        scope_pid = project_id or ALL_PROJECTS_ID
+        all_scoped = self.list_tasks(project_id=scope_pid)
+        done_today_count = sum(1 for t in all_scoped if self._classify_today_task(t, today_iso) == "done_today")
+
+        if task_ids is not None:
+            id_set = {str(x).strip() for x in task_ids if str(x).strip()}
+            targets = [
+                t
+                for t in all_scoped
+                if (t["id"] in id_set or t["task_key"].upper() in {x.upper() for x in id_set})
+                and t["status"] != "done"
+            ]
+        else:
+            targets = [t for t in all_scoped if self._is_task_for_today_or_overdue(t, today_iso)]
+
+        moved: list[dict[str, Any]] = []
+        for t in targets:
+            if act == "postpone_tomorrow":
+                new_start = t["start_date"]
+                new_due = t["due_date"]
+                if new_due and new_due <= today_iso:
+                    new_due = tomorrow_iso
+                if new_start and new_due and new_start > new_due:
+                    new_start = new_due
+                elif new_start == today_iso and not new_due:
+                    new_start = tomorrow_iso
+                new_status = "todo" if t["status"] == "in_progress" else t["status"]
+                patch = {
+                    "planned_today": tomorrow_iso,
+                    "start_date": new_start,
+                    "due_date": new_due,
+                    "status": new_status,
+                }
+            else:
+                patch = {
+                    "planned_today": None,
+                    "status": "backlog",
+                }
+                if t["start_date"] and t["due_date"] and t["start_date"] <= today_iso and t["due_date"] <= today_iso:
+                    patch["start_date"] = None
+                    patch["due_date"] = None
+            moved.append(self.update_task(t["id"], patch))
+
+        prefs = self.get_preferences()
+        daily = prefs.get("focus_daily") if isinstance(prefs.get("focus_daily"), dict) else {}
+        focus_today = int((daily or {}).get(today_iso) or 0)
+        return {
+            "action": act,
+            "moved": len(moved),
+            "tomorrow": tomorrow_iso,
+            "done_today": done_today_count,
+            "focus_seconds_today": focus_today,
+            "tasks": moved,
+        }
 
     def reorder_tasks(self, project_id: str, updates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now = _now_iso()
@@ -1667,9 +1984,23 @@ class KaneoStore:
             "backlog": sum(p["stats"]["backlog"] for p in projects),
         }
 
+        today_iso = date.today().isoformat()
+        all_tasks_global = self.list_tasks(project_id=ALL_PROJECTS_ID) if active_id != ALL_PROJECTS_ID else tasks
+        global_overdue = sum(1 for t in all_tasks_global if self._classify_today_task(t, today_iso) == "overdue")
+        global_today = sum(1 for t in all_tasks_global if self._classify_today_task(t, today_iso) == "today")
+        global_done_today = sum(1 for t in all_tasks_global if self._classify_today_task(t, today_iso) == "done_today")
+        daily_focus = prefs.get("focus_daily") if isinstance(prefs.get("focus_daily"), dict) else {}
+
         return {
             "projects": projects,
             "total_stats": total_stats,
+            "today_stats": {
+                "overdue": global_overdue,
+                "today": global_today,
+                "remaining": global_overdue + global_today,
+                "done_today": global_done_today,
+                "focus_seconds_today": int((daily_focus or {}).get(today_iso) or 0),
+            },
             "active_project_id": active_id or "",
             "active_agy_project_id": activity.get("active_agy_project_id", ""),
             "requested_workspace_path": _normalize_path(workspace_path),
@@ -1679,7 +2010,7 @@ class KaneoStore:
             "swarms": scoped_swarms,
             "label_palette": list(seen_labels.values()),
             "preferences": prefs,
-            "today": date.today().isoformat(),
+            "today": today_iso,
             "data_dir": str(self.data_dir),
         }
 
@@ -1827,6 +2158,9 @@ class KaneoStore:
                         labels=t_item.get("labels") or [],
                         subtasks=t_item.get("subtasks") or [],
                         linked_files=t_item.get("linked_files") or [],
+                        planned_today=t_item.get("planned_today"),
+                        estimate_minutes=t_item.get("estimate_minutes"),
+                        spent_seconds=t_item.get("spent_seconds"),
                     )
                     imported_tasks += 1
             return {

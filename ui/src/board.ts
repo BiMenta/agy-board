@@ -1,7 +1,7 @@
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
 import type { Task, TaskStatus } from "./types.js";
 import { BOARD_STATUSES, STATUS_META } from "./types.js";
-import { escapeHtml, formatRelativeDue, initials } from "./utils.js";
+import { escapeHtml, formatRelativeDue, formatShortDate, initials } from "./utils.js";
 
 export interface BoardOptions {
   tasks: Task[];
@@ -28,7 +28,9 @@ export function renderBoardView(container: HTMLElement, opts: BoardOptions): voi
           ? `<span class="meta-chip">${ICONS.checkSquare}<span>${doneSub}/${t.subtasks.length}</span></span>`
           : "";
         const dueChip = due
-          ? `<span class="meta-chip ${due.overdue ? "is-overdue" : ""}">${ICONS.calendar}<span>${escapeHtml(due.text)}</span></span>`
+          ? status === "done" && due.overdue
+            ? `<span class="meta-chip">${ICONS.calendar}<span>${escapeHtml(formatShortDate(t.due_date))}</span></span>`
+            : `<span class="meta-chip ${due.overdue ? "is-overdue" : ""}">${ICONS.calendar}<span>${escapeHtml(due.text)}</span></span>`
           : "";
         const labelsHtml = t.labels
           .map(

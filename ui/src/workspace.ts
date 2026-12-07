@@ -7,6 +7,7 @@ import { renderListView } from "./list.js";
 import { openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
+import { classifyTodayTasks, renderTodayView } from "./today.js";
 import type {
   ConversationItem,
   Project,
@@ -91,7 +92,8 @@ function applySnapshot(next: Snapshot | null, preserveWindow = true): void {
     dayWidth = next.preferences.day_width;
   }
   if (next.requested_view) {
-    if (next.requested_view === "backlog") tabScope = "backlog";
+    if (next.requested_view === "today") tabScope = "today";
+    else if (next.requested_view === "backlog") tabScope = "backlog";
     else if (next.requested_view === "sessions") tabScope = "sessions";
     else if (next.requested_view === "swarms") tabScope = "swarms";
     else if (next.requested_view === "gantt" || next.requested_view === "board" || next.requested_view === "list") {
@@ -138,8 +140,16 @@ function renderSidebarProjects(): string {
     </button>`;
   };
 
+  const todayRemaining = snap.today_stats?.remaining ?? 0;
+  const isTodayGlobalActive = isAllProjects() && tabScope === "today";
+
   let html = `
-    <button type="button" class="sb-item ${isAllProjects() ? "is-active" : ""}" data-select-proj="${ALL_PROJECTS_ID}" style="margin-bottom:4px">
+    <button type="button" class="sb-item sb-today-btn ${isTodayGlobalActive ? "is-active" : ""}" id="kw-open-today-all">
+      ${ICONS.sun}
+      <span class="sb-item-name">今日待办</span>
+      <span class="sb-item-count">${todayRemaining}</span>
+    </button>
+    <button type="button" class="sb-item ${isAllProjects() && tabScope !== "today" ? "is-active" : ""}" data-select-proj="${ALL_PROJECTS_ID}" style="margin-bottom:4px">
       ${ICONS.layers}
       <span class="sb-item-name">全部项目总览</span>
       <span class="sb-item-count">${snap.total_stats.done}/${snap.total_stats.total}</span>
@@ -301,6 +311,8 @@ function renderAll(): void {
   const allMode = isAllProjects();
   const proj = activeProject();
   const tasks = filteredTasks();
+  const todayBuckets = classifyTodayTasks(tasks, snap.today, snap.preferences?.active_timer?.task_id);
+  const todayCount = todayBuckets.overdue.length + todayBuckets.today.length;
   const nonBacklogCount = tasks.filter((t) => t.status !== "backlog").length;
   const backlogCount = tasks.filter((t) => t.status === "backlog").length;
   const convCount = (snap.conversations || []).length;
@@ -369,19 +381,22 @@ function renderAll(): void {
           <div class="subbar">
             <div class="subbar-left">
               <div class="seg">
+                <button type="button" class="seg-btn ${tabScope === "today" ? "is-active" : ""}" data-scope="today">${ICONS.sun}<span>今日${todayCount ? ` (${todayCount})` : ""}</span></button>
                 <button type="button" class="seg-btn ${tabScope === "tasks" ? "is-active" : ""}" data-scope="tasks">任务</button>
                 <button type="button" class="seg-btn ${tabScope === "backlog" ? "is-active" : ""}" data-scope="backlog">待办池${backlogCount ? ` (${backlogCount})` : ""}</button>
                 <button type="button" class="seg-btn ${tabScope === "sessions" ? "is-active" : ""}" data-scope="sessions">${ICONS.chat}<span>会话动态${convCount ? ` (${convCount})` : ""}</span></button>
                 <button type="button" class="seg-btn ${tabScope === "swarms" ? "is-active" : ""}" data-scope="swarms">${ICONS.swarm}<span>Swarm${swarmCount ? ` (${swarmCount})` : ""}</span></button>
               </div>
               <span class="task-count-pill">${
-                tabScope === "swarms"
-                  ? `${swarmCount} 个 Swarm 团队`
-                  : tabScope === "sessions"
-                    ? `${convCount} 条 Antigravity 会话`
-                    : tabScope === "backlog"
-                      ? `${backlogCount} 项待办池任务`
-                      : `${nonBacklogCount} 项任务`
+                tabScope === "today"
+                  ? `今日待办 ${todayCount} 项 · 已完成 ${todayBuckets.doneToday.length}`
+                  : tabScope === "swarms"
+                    ? `${swarmCount} 个 Swarm 团队`
+                    : tabScope === "sessions"
+                      ? `${convCount} 条 Antigravity 会话`
+                      : tabScope === "backlog"
+                        ? `${backlogCount} 项待办池任务`
+                        : `${nonBacklogCount} 项任务`
               }</span>
             </div>
 
@@ -425,10 +440,27 @@ function renderAll(): void {
     renderAll();
   });
 
+  root.querySelector("#kw-open-today-all")?.addEventListener("click", async () => {
+    tabScope = "today";
+    if (!isAllProjects()) {
+      didInitialScroll = false;
+      await savePrefs({ active_project_id: ALL_PROJECTS_ID });
+      await refresh(ALL_PROJECTS_ID);
+    } else {
+      renderAll();
+    }
+  });
+
   root.querySelectorAll<HTMLButtonElement>("[data-select-proj]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pid = btn.dataset.selectProj || "";
-      if (!pid || pid === snap?.active_project_id) return;
+      if (!pid) return;
+      if (pid === ALL_PROJECTS_ID && tabScope === "today") {
+        tabScope = "tasks";
+        renderAll();
+        return;
+      }
+      if (pid === snap?.active_project_id) return;
       didInitialScroll = false;
       await savePrefs({ active_project_id: pid });
       await refresh(pid);
@@ -582,6 +614,138 @@ function renderContentOnly(): void {
       },
     });
   };
+
+  if (tabScope === "today") {
+    renderTodayView(content, {
+      tasks,
+      projects: snap.projects,
+      activeProject: proj,
+      allProjectsMode: allMode,
+      today: snap.today,
+      activeTimer: snap.preferences?.active_timer || null,
+      focusSecondsToday:
+        snap.today_stats?.focus_seconds_today ??
+        Number((snap.preferences?.focus_daily || {})[snap.today] || 0),
+      pomodoroMinutes: Number(snap.preferences?.pomodoro_minutes || 25),
+      onQuickCreate: async (payload) => {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
+          project_id: payload.project_id || proj?.id,
+          return_project_id: snap?.active_project_id,
+          title: payload.title,
+          status: "todo",
+          priority: payload.priority,
+          start_date: snap!.today,
+          due_date: snap!.today,
+          planned_today: snap!.today,
+          estimate_minutes: payload.estimate_minutes,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          showToast("已添加到今日待办");
+        }
+      },
+      onToggleDone: async (task, done) => {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
+          task_id: task.id,
+          status: done ? "done" : "todo",
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          showToast(done ? `已完成 ${task.task_key}` : `已重新打开 ${task.task_key}`);
+        }
+      },
+      onToggleTimer: async (task, mode, pomodoroMinutes) => {
+        const next = await callAppTool<Snapshot>("board_app_timer", {
+          action: "start",
+          task_id: task.id,
+          mode,
+          pomodoro_minutes: pomodoroMinutes,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          showToast(`开始专注 ${task.task_key}`);
+        }
+      },
+      onStopTimer: async () => {
+        const next = await callAppTool<Snapshot>("board_app_timer", {
+          action: "stop",
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          showToast("已暂停并记录专注时长");
+        }
+      },
+      onPullIntoToday: async (task) => {
+        const patch: Record<string, unknown> = {
+          task_id: task.id,
+          planned_today: snap!.today,
+          return_project_id: snap?.active_project_id,
+        };
+        if (task.status === "backlog") patch.status = "todo";
+        if (task.due_date && task.due_date < snap!.today) {
+          patch.due_date = snap!.today;
+          if (task.start_date && task.start_date > snap!.today) patch.start_date = snap!.today;
+        }
+        const next = await callAppTool<Snapshot>("board_app_save_task", patch);
+        if (next) {
+          applySnapshot(next, true);
+          showToast(`已将 ${task.task_key} 加入今日`);
+        }
+      },
+      onDeferTomorrow: async (task) => {
+        const tomorrow = addDays(snap!.today, 1);
+        const patch: Record<string, unknown> = {
+          task_id: task.id,
+          planned_today: tomorrow,
+          return_project_id: snap?.active_project_id,
+        };
+        if (task.due_date && task.due_date <= snap!.today) patch.due_date = tomorrow;
+        if (task.status === "in_progress") patch.status = "todo";
+        const next = await callAppTool<Snapshot>("board_app_save_task", patch);
+        if (next) {
+          applySnapshot(next, true);
+          showToast(`已将 ${task.task_key} 推迟到明天`);
+        }
+      },
+      onPostponeOverdue: async () => {
+        const next = await callAppTool<Snapshot>("board_app_postpone_overdue", {
+          project_id: snap?.active_project_id,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          const cnt = next.postpone_result?.moved ?? 0;
+          showToast(`已将 ${cnt} 项逾期任务顺延到今天`);
+        }
+      },
+      onCycleEstimate: async (task, nextMinutes) => {
+        const next = await callAppTool<Snapshot>("board_app_save_task", {
+          task_id: task.id,
+          estimate_minutes: nextMinutes,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) applySnapshot(next, true);
+      },
+      onFinishDay: async (action, taskIds) => {
+        const next = await callAppTool<Snapshot>("board_app_finish_day", {
+          action,
+          task_ids: taskIds,
+          project_id: snap?.active_project_id,
+          return_project_id: snap?.active_project_id,
+        });
+        if (next) {
+          applySnapshot(next, true);
+          const cnt = next.finish_day_result?.moved ?? taskIds.length;
+          showToast(action === "postpone_tomorrow" ? `今日收尾完成：${cnt} 项已顺延到明天` : `已将 ${cnt} 项移回待办池`);
+        }
+      },
+      onOpenTask: openDrawerFor,
+    });
+    return;
+  }
 
   if (tabScope === "swarms") {
     renderSwarmView(content, {
@@ -780,8 +944,18 @@ app.onhostcontextchanged = (ctx) => {
   applyThemeFromContext(ctx);
 };
 
+function isUserInteracting(): boolean {
+  if (openDrawerTaskId) return true;
+  if (document.querySelector(".modal-backdrop, .drawer-backdrop")) return true;
+  const act = document.activeElement as HTMLElement | null;
+  if (act && (act.tagName === "INPUT" || act.tagName === "TEXTAREA" || act.tagName === "SELECT")) {
+    return true;
+  }
+  return false;
+}
+
 window.setInterval(() => {
-  if (!document.hidden && !openDrawerTaskId && snap) {
+  if (!document.hidden && !isUserInteracting() && snap) {
     void refresh(snap.active_project_id);
   }
 }, 6000);

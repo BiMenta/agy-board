@@ -410,14 +410,21 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
 
         self.assertIn("board_sync_projects", by_name)
         self.assertIn("board_scan_workspace", by_name)
+        self.assertIn("board_finish_day", by_name)
+        self.assertIn("today", by_name["board_open_workspace"]["inputSchema"]["properties"]["view"]["enum"])
+        self.assertIn("today", by_name["board_open_panel"]["inputSchema"]["properties"]["view"]["enum"])
         self.assertEqual(by_name["board_app_save_task"]["_meta"]["ui"]["visibility"], ["app"])
+        self.assertEqual(by_name["board_app_timer"]["_meta"]["ui"]["visibility"], ["app"])
+        self.assertEqual(by_name["board_app_finish_day"]["_meta"]["ui"]["visibility"], ["app"])
 
         call_res = handle_message(
             self.store,
-            {"method": "tools/call", "params": {"name": "board_open_workspace", "arguments": {}}},
+            {"method": "tools/call", "params": {"name": "board_open_workspace", "arguments": {"view": "today"}}},
         )
         self.assertFalse(call_res.get("isError", False))
         self.assertIn("projects", call_res["structuredContent"])
+        self.assertIn("today_stats", call_res["structuredContent"])
+        self.assertEqual(call_res["structuredContent"]["requested_view"], "today")
 
         for uri in (WORKSPACE_URI, AUXPANE_URI):
             res = handle_message(self.store, {"method": "resources/read", "params": {"uri": uri}})
@@ -425,6 +432,114 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             self.assertEqual(item["mimeType"], MIME_MCP_APP)
             self.assertIn("<!doctype html>", item["text"].lower())
             self.assertLess(len(item["text"].encode("utf-8")), 10 * 1024 * 1024)
+
+    def test_today_workflow_timer_overdue_and_finish_day(self) -> None:
+        from datetime import date, datetime, timedelta, timezone
+
+        today = date.today()
+        iso = lambda delta: (today + timedelta(days=delta)).isoformat()
+
+        with tempfile.TemporaryDirectory() as td:
+            store = KaneoStore(data_dir=Path(td), seed_demo=False, sync_agy=False)
+            proj = store.create_project(name="每日执行测试", key="TDY")
+            t_overdue = store.create_task(
+                project_id=proj["id"], title="逾期任务", status="todo", start_date=iso(-4), due_date=iso(-1), estimate_minutes=30
+            )
+            t_span = store.create_task(
+                project_id=proj["id"], title="跨天排期任务", status="todo", start_date=iso(-2), due_date=iso(3), estimate_minutes=45
+            )
+            t_backlog = store.create_task(
+                project_id=proj["id"], title="待办池候选任务", status="backlog"
+            )
+            t_future = store.create_task(
+                project_id=proj["id"], title="下周任务", status="todo", start_date=iso(5), due_date=iso(7)
+            )
+
+            # today_only lists overdue + span (not backlog or future)
+            today_list = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_list_tasks", "arguments": {"project_id": proj["id"], "today_only": True}}},
+            )["structuredContent"]["tasks"]
+            today_ids = {t["id"] for t in today_list}
+            self.assertEqual(today_ids, {t_overdue["id"], t_span["id"]})
+
+            # Pull backlog task into today
+            store.update_task(t_backlog["id"], {"status": "todo", "planned_today": iso(0)})
+            snap1 = store.get_snapshot(project_id=proj["id"])
+            self.assertEqual(snap1["today_stats"]["overdue"], 1)
+            self.assertEqual(snap1["today_stats"]["today"], 2)
+
+            # Postpone overdue to today
+            post_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_app_postpone_overdue", "arguments": {"project_id": proj["id"]}}},
+            )["structuredContent"]
+            self.assertEqual(post_res["postpone_result"]["moved"], 1)
+            self.assertEqual(store.get_task(t_overdue["id"])["due_date"], iso(0))
+            self.assertEqual(post_res["today_stats"]["overdue"], 0)
+            self.assertEqual(post_res["today_stats"]["today"], 3)
+
+            # Start focus timer -> promotes todo to in_progress & sets active_timer
+            t_res = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_app_timer",
+                        "arguments": {"action": "start", "task_id": t_span["id"], "mode": "pomodoro", "pomodoro_minutes": 25},
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(t_res["preferences"]["active_timer"]["task_id"], t_span["id"])
+            self.assertEqual(store.get_task(t_span["id"])["status"], "in_progress")
+
+            # Backdate started_at by 120s and stop timer -> commits spent_seconds & focus_daily
+            backdated = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=120)).isoformat()
+            timer_pref = dict(store.get_preferences()["active_timer"])
+            timer_pref["started_at"] = backdated
+            store.set_preferences({"active_timer": timer_pref})
+
+            stop_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_app_timer", "arguments": {"action": "stop", "return_project_id": proj["id"]}}},
+            )["structuredContent"]
+            self.assertIsNone(stop_res["preferences"]["active_timer"])
+            self.assertGreaterEqual(store.get_task(t_span["id"])["spent_seconds"], 115)
+            self.assertGreaterEqual(stop_res["today_stats"]["focus_seconds_today"], 115)
+
+            # Completing a running timed task auto-stops & commits timer
+            store.toggle_focus_timer("start", t_backlog["id"], mode="stopwatch")
+            store.update_task(t_backlog["id"], {"status": "done"})
+            self.assertIsNone(store.get_preferences()["active_timer"])
+            self.assertTrue(store.get_task(t_backlog["id"])["completed_at"].startswith(iso(0)))
+
+            # Finish day -> postpone remaining (including multi-day span task) to tomorrow
+            fin_res = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_finish_day",
+                        "arguments": {"action": "postpone_tomorrow", "project_id": proj["id"]},
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(fin_res["moved"], 2)
+            self.assertEqual(fin_res["done_today"], 1)
+            self.assertEqual(fin_res["tomorrow"], iso(1))
+
+            # Multi-day Gantt span task keeps its future due_date=iso(3) while planned_today=tomorrow clears it from today
+            span_after = store.get_task(t_span["id"])
+            self.assertEqual(span_after["planned_today"], iso(1))
+            self.assertEqual(span_after["due_date"], iso(3))
+            self.assertEqual(span_after["status"], "todo")
+
+            # Remaining today_only list should now be completely empty!
+            remaining_today = store.list_tasks(project_id=proj["id"], today_only=True)
+            self.assertEqual(remaining_today, [])
+
+            # Future task remained untouched
+            self.assertEqual(store.get_task(t_future["id"])["due_date"], iso(7))
 
     def test_launcher_stdio_roundtrip(self) -> None:
         launcher = ROOT / "bin" / "agy-board-server"

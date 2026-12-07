@@ -1,13 +1,16 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import { ICONS } from "./icons.js";
+import { RECURRENCE_OPTIONS } from "./quickparse.js";
 import type { LabelItem, Project, SubtaskItem, Task, TaskPriority, TaskStatus } from "./types.js";
-import { ALL_STATUSES, PRIORITY_META, STATUS_META } from "./types.js";
+import { ALL_STATUSES, INBOX_PROJECT_ID, PRIORITY_META, STATUS_META } from "./types.js";
 import { buildAgentPrompt, copyText, escapeHtml, openFileInAuxPane, showToast } from "./utils.js";
 
 export interface DrawerOptions {
   app: App;
   task: Task;
   project: Project | null;
+  projects?: Project[];
+  inboxProject?: Project;
   allTasks: Task[];
   labelPalette: LabelItem[];
   onClose: () => void;
@@ -130,6 +133,35 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
               <label for="kd-planned-today">今日固定 / 顺延日期${draft.spent_seconds ? ` · 已专注 ${Math.floor(draft.spent_seconds / 60)}m` : ""}</label>
               <input class="input" type="date" id="kd-planned-today" value="${escapeHtml(draft.planned_today || "")}" />
             </div>
+            <div class="field">
+              <label for="kd-recurrence">周期重复</label>
+              <select class="select" id="kd-recurrence">
+                ${RECURRENCE_OPTIONS.map(
+                  (r) => `<option value="${escapeHtml(r.value)}" ${(draft.recurrence || "") === r.value ? "selected" : ""}>${escapeHtml(r.label)}</option>`
+                ).join("")}
+                ${
+                  draft.recurrence && !RECURRENCE_OPTIONS.some((r) => r.value === draft.recurrence)
+                    ? `<option value="${escapeHtml(draft.recurrence)}" selected>${escapeHtml(draft.recurrence)}</option>`
+                    : ""
+                }
+              </select>
+            </div>
+            ${
+              opts.projects && opts.projects.length > 0
+                ? `<div class="field">
+                    <label for="kd-project">所属项目（支持从收集箱转入）</label>
+                    <select class="select" id="kd-project">
+                      <option value="${INBOX_PROJECT_ID}" ${draft.project_id === INBOX_PROJECT_ID ? "selected" : ""}>📥 ${escapeHtml(opts.inboxProject?.name || "收集箱 · 日常")}</option>
+                      ${opts.projects
+                        .filter((p) => p.id !== INBOX_PROJECT_ID)
+                        .map(
+                          (p) => `<option value="${escapeHtml(p.id)}" ${draft.project_id === p.id ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(p.key)})</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </div>`
+                : ""
+            }
           </div>
 
           <div class="field">
@@ -274,6 +306,19 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
     backdrop.querySelector<HTMLInputElement>("#kd-planned-today")?.addEventListener("change", (e) => {
       draft.planned_today = (e.target as HTMLInputElement).value || null;
       void persist({ planned_today: draft.planned_today });
+    });
+
+    backdrop.querySelector<HTMLSelectElement>("#kd-recurrence")?.addEventListener("change", (e) => {
+      draft.recurrence = (e.target as HTMLSelectElement).value || "";
+      void persist({ recurrence: draft.recurrence });
+    });
+
+    backdrop.querySelector<HTMLSelectElement>("#kd-project")?.addEventListener("change", (e) => {
+      const nextPid = (e.target as HTMLSelectElement).value;
+      if (nextPid && nextPid !== draft.project_id) {
+        draft.project_id = nextPid;
+        void persist({ move_to_project_id: nextPid }, false);
+      }
     });
 
     backdrop.querySelector<HTMLInputElement>("#kd-assignee")?.addEventListener("change", (e) => {

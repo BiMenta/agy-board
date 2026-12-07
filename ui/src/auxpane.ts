@@ -1,13 +1,16 @@
 import { App } from "@modelcontextprotocol/ext-apps";
+import { createBoardActions } from "./actions.js";
+import { openCommandPalette } from "./command.js";
 import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
 import { openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { parseQuickInput } from "./quickparse.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
-import { classifyTodayTasks, renderTodayView } from "./today.js";
+import { classifyTodayTasks, openFinishDayModal, renderTodayView } from "./today.js";
 import type { ConversationItem, Project, Snapshot, Task, TaskStatus, WorkspaceScanResult } from "./types.js";
-import { ALL_PROJECTS_ID, ALL_STATUSES, STATUS_META } from "./types.js";
+import { ALL_PROJECTS_ID, ALL_STATUSES, INBOX_PROJECT_ID, STATUS_META } from "./types.js";
 import {
   addDays,
   applyThemeFromContext,
@@ -43,8 +46,17 @@ function isAllProjects(): boolean {
 
 function activeProject(): Project | null {
   if (!snap || isAllProjects()) return null;
+  if (snap.active_project_id === INBOX_PROJECT_ID) {
+    return snap.projects.find((p) => p.id === INBOX_PROJECT_ID) || snap.inbox_project || null;
+  }
   return snap.projects.find((p) => p.id === snap!.active_project_id) || snap.projects[0] || null;
 }
+
+const actions = createBoardActions({
+  getSnapshot: () => snap,
+  callTool: callAppTool,
+  applySnapshot,
+});
 
 async function callAppTool<T = Snapshot>(name: string, args: Record<string, unknown> = {}): Promise<T | null> {
   const res = await app.callServerTool({ name, arguments: args });
@@ -132,6 +144,8 @@ function openDrawerFor(taskId: string): void {
     app,
     task,
     project: taskProj,
+    projects: snap.projects,
+    inboxProject: snap.inbox_project,
     allTasks: snap.tasks.filter((t) => t.project_id === task.project_id),
     labelPalette: snap.label_palette,
     onClose: () => {
@@ -360,13 +374,16 @@ function renderAll(): void {
         <div class="aux-header-proj">
           <select class="filter-select" id="ka-proj" style="flex:1;min-width:110px;max-width:190px;font-weight:600">
             <option value="${ALL_PROJECTS_ID}" ${allMode ? "selected" : ""}>全部项目总览 (${snap.total_stats.total})</option>
+            <option value="${INBOX_PROJECT_ID}" ${snap.active_project_id === INBOX_PROJECT_ID ? "selected" : ""}>📥 收集箱 · 日常 (${snap.inbox_stats?.pending ?? 0})</option>
             ${snap.projects
+              .filter((p) => p.id !== INBOX_PROJECT_ID)
               .map(
                 (p) =>
                   `<option value="${escapeHtml(p.id)}" ${p.id === proj?.id ? "selected" : ""}>${p.is_active_agy ? "● " : ""}${escapeHtml(p.name)} (${p.stats.total})</option>`
               )
               .join("")}
           </select>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-cmdk" title="打开命令面板与快速速记 (Cmd+K)">${ICONS.command}</button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-dispatch-swarm" title="多选任务派发给 Swarm 团队">${ICONS.swarm}</button>
           ${
             !allMode && proj?.workspace_path
@@ -408,6 +425,7 @@ function renderAll(): void {
     await refresh(pid);
   });
 
+  root.querySelector("#ka-cmdk")?.addEventListener("click", () => openAuxCommandPalette());
   root.querySelector("#ka-scan")?.addEventListener("click", () => openScanForActive());
   root.querySelector("#ka-dispatch-swarm")?.addEventListener("click", () => {
     if (snap) openSwarmDispatchModal(document.body, { app, tasks: snap.tasks, projects: snap.projects });
@@ -438,17 +456,24 @@ function renderAll(): void {
 
   const addQuick = async () => {
     const inp = root.querySelector<HTMLInputElement>("#ka-quick-input");
-    const title = inp?.value.trim() || "";
-    if (!title || !snap) return;
+    const raw = inp?.value.trim() || "";
+    if (!raw || !snap) return;
     if (inp) inp.value = "";
-    const targetPid = proj?.id || snap.projects[0]?.id;
+    const parsed = parseQuickInput(raw, snap.today);
+    const targetPid = proj?.id || snap.projects[0]?.id || INBOX_PROJECT_ID;
+    const sDate = parsed.target_date || snap.today;
+    const dDate = parsed.target_date || addDays(snap.today, 2);
     const next = await callAppTool<Snapshot>("board_app_save_task", {
       project_id: targetPid,
       return_project_id: snap.active_project_id,
-      title,
+      title: parsed.title || raw,
       status: "todo",
-      start_date: snap.today,
-      due_date: addDays(snap.today, 2),
+      priority: parsed.priority || "medium",
+      start_date: sDate,
+      due_date: dDate,
+      ...(parsed.estimate_minutes ? { estimate_minutes: parsed.estimate_minutes } : {}),
+      ...(parsed.labels.length ? { labels: parsed.labels } : {}),
+      ...(parsed.recurrence ? { recurrence: parsed.recurrence } : {}),
     });
     if (next) {
       applySnapshot(next, true);
@@ -469,6 +494,7 @@ function renderAll(): void {
     renderTodayView(content, {
       tasks: snap.tasks,
       projects: snap.projects,
+      inboxProject: snap.inbox_project,
       activeProject: proj,
       allProjectsMode: allMode,
       today: snap.today,
@@ -477,122 +503,20 @@ function renderAll(): void {
         snap.today_stats?.focus_seconds_today ??
         Number((snap.preferences?.focus_daily || {})[snap.today] || 0),
       pomodoroMinutes: Number(snap.preferences?.pomodoro_minutes || 25),
+      breakMinutes: Number(snap.preferences?.break_minutes || 5),
+      timerSound: snap.preferences?.timer_sound !== false,
       compact: true,
-      onQuickCreate: async (payload) => {
-        const next = await callAppTool<Snapshot>("board_app_save_task", {
-          project_id: payload.project_id || proj?.id || snap!.projects[0]?.id,
-          return_project_id: snap?.active_project_id,
-          title: payload.title,
-          status: "todo",
-          priority: payload.priority,
-          start_date: snap!.today,
-          due_date: snap!.today,
-          planned_today: snap!.today,
-          estimate_minutes: payload.estimate_minutes,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          showToast("已添加到今日待办");
-        }
-      },
-      onToggleDone: async (task, done) => {
-        const next = await callAppTool<Snapshot>("board_app_save_task", {
-          task_id: task.id,
-          status: done ? "done" : "todo",
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          showToast(done ? `已完成 ${task.task_key}` : `已重新打开 ${task.task_key}`);
-        }
-      },
-      onToggleTimer: async (task, mode, pomodoroMinutes) => {
-        const next = await callAppTool<Snapshot>("board_app_timer", {
-          action: "start",
-          task_id: task.id,
-          mode,
-          pomodoro_minutes: pomodoroMinutes,
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          showToast(`开始专注 ${task.task_key}`);
-        }
-      },
-      onStopTimer: async () => {
-        const next = await callAppTool<Snapshot>("board_app_timer", {
-          action: "stop",
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          showToast("已暂停并记录专注时长");
-        }
-      },
-      onPullIntoToday: async (task) => {
-        const patch: Record<string, unknown> = {
-          task_id: task.id,
-          planned_today: snap!.today,
-          return_project_id: snap?.active_project_id,
-        };
-        if (task.status === "backlog") patch.status = "todo";
-        if (task.due_date && task.due_date < snap!.today) {
-          patch.due_date = snap!.today;
-          if (task.start_date && task.start_date > snap!.today) patch.start_date = snap!.today;
-        }
-        const next = await callAppTool<Snapshot>("board_app_save_task", patch);
-        if (next) {
-          applySnapshot(next, true);
-          showToast(`已将 ${task.task_key} 加入今日`);
-        }
-      },
-      onDeferTomorrow: async (task) => {
-        const tomorrow = addDays(snap!.today, 1);
-        const patch: Record<string, unknown> = {
-          task_id: task.id,
-          planned_today: tomorrow,
-          return_project_id: snap?.active_project_id,
-        };
-        if (task.due_date && task.due_date <= snap!.today) patch.due_date = tomorrow;
-        if (task.status === "in_progress") patch.status = "todo";
-        const next = await callAppTool<Snapshot>("board_app_save_task", patch);
-        if (next) {
-          applySnapshot(next, true);
-          showToast(`已将 ${task.task_key} 推迟到明天`);
-        }
-      },
-      onPostponeOverdue: async () => {
-        const next = await callAppTool<Snapshot>("board_app_postpone_overdue", {
-          project_id: snap?.active_project_id,
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          const cnt = next.postpone_result?.moved ?? 0;
-          showToast(`已将 ${cnt} 项逾期任务顺延到今天`);
-        }
-      },
-      onCycleEstimate: async (task, nextMinutes) => {
-        const next = await callAppTool<Snapshot>("board_app_save_task", {
-          task_id: task.id,
-          estimate_minutes: nextMinutes,
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) applySnapshot(next, true);
-      },
-      onFinishDay: async (action, taskIds) => {
-        const next = await callAppTool<Snapshot>("board_app_finish_day", {
-          action,
-          task_ids: taskIds,
-          project_id: snap?.active_project_id,
-          return_project_id: snap?.active_project_id,
-        });
-        if (next) {
-          applySnapshot(next, true);
-          const cnt = next.finish_day_result?.moved ?? taskIds.length;
-          showToast(action === "postpone_tomorrow" ? `今日收尾完成：${cnt} 项已顺延到明天` : `已将 ${cnt} 项移回待办池`);
-        }
-      },
+      onQuickCreate: actions.quickCreate,
+      onToggleDone: actions.toggleDone,
+      onToggleTimer: actions.startTimer,
+      onStartBreak: actions.startBreak,
+      onStopTimer: actions.stopTimer,
+      onToggleSound: actions.toggleSound,
+      onPullIntoToday: actions.pullIntoToday,
+      onDeferTomorrow: actions.deferTomorrow,
+      onPostponeOverdue: actions.postponeOverdue,
+      onCycleEstimate: actions.cycleEstimate,
+      onFinishDay: actions.finishDay,
       onOpenTask: openDrawerFor,
       onSendToChat: (task) => void sendTaskToChat(task),
     });
@@ -717,6 +641,94 @@ function isUserInteracting(): boolean {
   }
   return false;
 }
+
+function openAuxCommandPalette(): void {
+  if (!snap) return;
+  openCommandPalette(document.body, {
+    snapshot: snap,
+    onSelectProject: async (pid, requestedView) => {
+      if (requestedView === "today" || requestedView === "gantt" || requestedView === "list" || requestedView === "swarms") {
+        auxTab = requestedView;
+      } else if (pid === INBOX_PROJECT_ID) {
+        auxTab = "list";
+      }
+      if (snap && pid !== snap.active_project_id) {
+        didInitialScroll = false;
+        await callAppTool("board_app_set_prefs", { patch: { active_project_id: pid } }).catch(() => {});
+        await refresh(pid);
+      } else {
+        renderAll();
+      }
+    },
+    onSelectView: (v) => {
+      if (v === "today" || v === "gantt" || v === "list" || v === "sessions" || v === "swarms") {
+        auxTab = v;
+        renderAll();
+      } else if (v === "board" || v === "backlog") {
+        auxTab = "list";
+        renderAll();
+      }
+    },
+    onOpenTask: async (taskId, taskPid) => {
+      if (snap?.tasks.some((t) => t.id === taskId)) {
+        openDrawerFor(taskId);
+        return;
+      }
+      didInitialScroll = false;
+      await callAppTool("board_app_set_prefs", { patch: { active_project_id: taskPid } }).catch(() => {});
+      await refresh(taskPid);
+      openDrawerFor(taskId);
+    },
+    onQuickCapture: async (rawText, intoInbox) => {
+      if (!snap) return;
+      const parsed = parseQuickInput(rawText, snap.today);
+      await actions.quickCreate({
+        title: parsed.title || rawText,
+        project_id: intoInbox ? INBOX_PROJECT_ID : activeProject()?.id || INBOX_PROJECT_ID,
+        priority: parsed.priority || "medium",
+        estimate_minutes: parsed.estimate_minutes || 25,
+        labels: parsed.labels,
+        recurrence: parsed.recurrence,
+        target_date: parsed.target_date,
+      });
+    },
+    onToggleTimer: () => {
+      if (!snap) return;
+      if (snap.preferences?.active_timer) {
+        void actions.stopTimer();
+        return;
+      }
+      const buckets = classifyTodayTasks(snap.tasks, snap.today, null);
+      const first = buckets.today[0] || buckets.overdue[0];
+      if (first) void actions.startTimer(first, "pomodoro", Number(snap.preferences?.pomodoro_minutes || 25));
+      else showToast("当前没有可计时的今日待办");
+    },
+    onStartBreak: () => {
+      void actions.startBreak(Number(snap?.preferences?.break_minutes || 5));
+    },
+    onOpenFinishDay: () => {
+      if (!snap) return;
+      const buckets = classifyTodayTasks(snap.tasks, snap.today, snap.preferences?.active_timer?.task_id);
+      openFinishDayModal(document.body, {
+        unfinished: [...buckets.overdue, ...buckets.today],
+        doneCount: buckets.doneToday.length,
+        focusSeconds: snap.today_stats?.focus_seconds_today ?? 0,
+        tomorrowIso: addDays(snap.today, 1),
+        onConfirm: actions.finishDay,
+      });
+    },
+  });
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!snap) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const existing = document.querySelector(".cmd-backdrop");
+    if (existing) existing.remove();
+    else openAuxCommandPalette();
+  }
+});
 
 window.setInterval(() => {
   if (!document.hidden && !isUserInteracting() && snap) {

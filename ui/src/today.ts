@@ -1,26 +1,37 @@
 import { ICONS, priorityBadgeHtml } from "./icons.js";
+import { formatRecurrenceLabel, parseQuickInput, RECURRENCE_OPTIONS } from "./quickparse.js";
+import { playBreakEndChime, playFocusCompleteChime } from "./sound.js";
 import type { ActiveTimer, Project, Task, TaskPriority } from "./types.js";
+import { INBOX_PROJECT_ID } from "./types.js";
 import { addDays, escapeHtml, formatDateRange, formatRelativeDue, parseIsoDate, showToast } from "./utils.js";
 
 export interface TodayViewOptions {
   tasks: Task[];
   projects: Project[];
+  inboxProject?: Project;
   activeProject: Project | null;
   allProjectsMode: boolean;
   today: string;
   activeTimer: ActiveTimer | null;
   focusSecondsToday: number;
   pomodoroMinutes: number;
+  breakMinutes: number;
+  timerSound: boolean;
   compact?: boolean;
   onQuickCreate: (payload: {
     title: string;
     project_id?: string;
     priority: TaskPriority;
     estimate_minutes: number;
+    labels?: string[];
+    recurrence?: string;
+    target_date?: string;
   }) => Promise<void>;
   onToggleDone: (task: Task, done: boolean) => Promise<void>;
   onToggleTimer: (task: Task, mode: "pomodoro" | "stopwatch", pomodoroMinutes: number) => Promise<void>;
+  onStartBreak: (breakMinutes: number) => Promise<void>;
   onStopTimer: () => Promise<void>;
+  onToggleSound: (enabled: boolean) => Promise<void>;
   onPullIntoToday: (task: Task) => Promise<void>;
   onDeferTomorrow: (task: Task) => Promise<void>;
   onPostponeOverdue: () => Promise<void>;
@@ -51,12 +62,13 @@ const ESTIMATE_CYCLE = [0, 15, 25, 45, 60, 90];
 let preferredTimerMode: "pomodoro" | "stopwatch" = "pomodoro";
 let quickEstimate = 25;
 let quickPriority: TaskPriority = "medium";
+let quickRecurrence = "";
 let quickProjectId = "";
 let candidatesOpen: boolean | null = null;
 let candidateFilter: "all" | "backlog" | "scheduled" = "all";
 let completedOpen = false;
 let liveTickId: number | null = null;
-let notifiedPomoKey = "";
+let notifiedSessionKey = "";
 
 export function classifyTodayTasks(tasks: Task[], todayIso: string, runningTaskId?: string | null): TodayBuckets {
   const overdue: Task[] = [];
@@ -181,7 +193,7 @@ function elapsedSince(startedAt: string): number {
   return Math.max(0, Math.floor((Date.now() - ts) / 1000));
 }
 
-function openFinishDayModal(
+export function openFinishDayModal(
   host: HTMLElement,
   opts: {
     unfinished: Task[];
@@ -322,27 +334,30 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   const {
     tasks,
     projects,
+    inboxProject,
     activeProject,
     allProjectsMode,
     today,
     activeTimer,
     focusSecondsToday,
     pomodoroMinutes,
+    breakMinutes,
+    timerSound,
     compact = false,
   } = opts;
 
-  if (activeTimer?.mode) {
+  if (activeTimer?.mode === "pomodoro" || activeTimer?.mode === "stopwatch") {
     preferredTimerMode = activeTimer.mode;
   }
 
-  const runningTaskId = activeTimer?.task_id || null;
+  const isBreakRunning = activeTimer?.mode === "break";
+  const runningTaskId = !isBreakRunning ? activeTimer?.task_id || null : null;
   const runningTask = runningTaskId ? tasks.find((t) => t.id === runningTaskId) || null : null;
   const buckets = classifyTodayTasks(tasks, today, runningTaskId);
   const unfinishedAll = [...buckets.overdue, ...buckets.today];
   const totalTodayScope = unfinishedAll.length + buckets.doneToday.length;
   const progressPct = totalTodayScope > 0 ? Math.round((buckets.doneToday.length / totalTodayScope) * 100) : 0;
 
-  // Estimate remaining across unfinished tasks (in seconds for live accuracy)
   const baseRemainingSec = unfinishedAll.reduce((acc, t) => {
     const estSec = (t.estimate_minutes || 0) * 60;
     if (estSec <= 0) return acc;
@@ -351,16 +366,21 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   }, 0);
   const hasAnyEstimate = unfinishedAll.some((t) => (t.estimate_minutes || 0) > 0);
   const initElapsed = activeTimer ? elapsedSince(activeTimer.started_at) : 0;
+  const workInitElapsed = isBreakRunning ? 0 : initElapsed;
 
-  // Default quick-add target project when in All Projects mode
-  if (!quickProjectId || !projects.some((p) => p.id === quickProjectId)) {
-    const activeAgy = projects.find((p) => p.is_active_agy);
-    quickProjectId = activeProject?.id || activeAgy?.id || projects[0]?.id || "";
+  // Build quick-add project choices (always include Inbox first for zero-friction personal capture!)
+  const realProjects = projects.filter((p) => p.id !== INBOX_PROJECT_ID);
+  const inboxOpt = inboxProject || projects.find((p) => p.id === INBOX_PROJECT_ID);
+  const quickChoices: { id: string; label: string }[] = [
+    { id: INBOX_PROJECT_ID, label: `📥 ${inboxOpt?.name || "收集箱 · 日常"}` },
+    ...realProjects.map((p) => ({ id: p.id, label: `${p.is_active_agy ? "● " : ""}${p.name}` })),
+  ];
+  if (!quickProjectId || !quickChoices.some((c) => c.id === quickProjectId)) {
+    const activeAgy = realProjects.find((p) => p.is_active_agy);
+    quickProjectId = activeProject?.id || activeAgy?.id || INBOX_PROJECT_ID;
   }
 
-  // Auto-open candidates picker when Today is empty so user can pull tasks with 1 click
   const showCandidatesOpen = candidatesOpen !== null ? candidatesOpen : unfinishedAll.length === 0;
-
   const filteredCandidates = buckets.candidates.filter((t) => {
     if (candidateFilter === "backlog") return t.status === "backlog";
     if (candidateFilter === "scheduled") return Boolean(t.start_date || t.due_date || t.planned_today);
@@ -368,12 +388,13 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   });
 
   const renderTaskCard = (t: Task, section: "overdue" | "today" | "done") => {
-    const isTiming = runningTaskId === t.id && Boolean(activeTimer);
+    const isTiming = runningTaskId === t.id && Boolean(activeTimer) && !isBreakRunning;
     const isDone = section === "done";
     const estMin = t.estimate_minutes || 0;
-    const spentSec = (t.spent_seconds || 0) + (isTiming ? initElapsed : 0);
+    const spentSec = (t.spent_seconds || 0) + (isTiming ? workInitElapsed : 0);
     const subDone = t.subtasks.filter((s) => s.done).length;
     const dueInfo = formatRelativeDue(t.due_date, today);
+    const recLabel = formatRecurrenceLabel(t.recurrence);
     const showDateChip =
       section === "overdue"
         ? dueInfo
@@ -386,9 +407,9 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       if (estMin > 0) {
         progressBarPct = Math.min(100, Math.round((spentSec / (estMin * 60)) * 100));
       } else if (activeTimer.mode === "pomodoro") {
-        progressBarPct = Math.min(100, Math.round((initElapsed / (activeTimer.pomodoro_minutes * 60)) * 100));
+        progressBarPct = Math.min(100, Math.round((workInitElapsed / (activeTimer.pomodoro_minutes * 60)) * 100));
       } else {
-        progressBarPct = Math.min(100, Math.round(((initElapsed % 1800) / 1800) * 100));
+        progressBarPct = Math.min(100, Math.round(((workInitElapsed % 1800) / 1800) * 100));
       }
     } else if (estMin > 0 && spentSec > 0 && !isDone) {
       progressBarPct = Math.min(100, Math.round((spentSec / (estMin * 60)) * 100));
@@ -426,6 +447,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
                 : ""
             }
             <span class="card-key">${escapeHtml(t.task_key)}</span>
+            ${recLabel ? `<span class="meta-chip rec-chip" title="周期重复：${escapeHtml(recLabel)}">${ICONS.repeat}<span>${escapeHtml(recLabel)}</span></span>` : ""}
             ${t.status === "in_review" ? `<span class="meta-chip" style="color:var(--k-warn)">评审中</span>` : ""}
             ${t.priority === "urgent" || t.priority === "high" ? priorityBadgeHtml(t.priority) : ""}
             ${
@@ -481,34 +503,55 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   };
 
   const renderActiveFocusPill = () => {
+    const soundBtn = `<button type="button" class="btn btn-ghost btn-icon btn-sm" id="kt-toggle-sound" title="${timerSound ? "番茄钟提示音已开启（点击静音）" : "已静音（点击开启提示音）"}">${timerSound ? ICONS.volume : ICONS.volumeOff}</button>`;
+
     if (!activeTimer) {
       return `
         <div class="today-mode-seg" title="选择专注计时模式">
           <button type="button" class="seg-btn ${preferredTimerMode === "pomodoro" ? "is-active" : ""}" data-td-mode="pomodoro">番茄 ${pomodoroMinutes}m</button>
           <button type="button" class="seg-btn ${preferredTimerMode === "stopwatch" ? "is-active" : ""}" data-td-mode="stopwatch">正计时</button>
         </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="kt-start-break" title="开始 ${breakMinutes} 分钟休息倒计时" style="height:26px;padding:0 7px">
+          ${ICONS.coffee}${compact ? "" : `<span>${breakMinutes}m</span>`}
+        </button>
+        ${soundBtn}
       `;
     }
-    const clockDisplay =
-      activeTimer.mode === "pomodoro"
-        ? formatClock(activeTimer.pomodoro_minutes * 60 - initElapsed)
-        : formatClock(initElapsed);
+
+    if (isBreakRunning) {
+      const rem = activeTimer.pomodoro_minutes * 60 - initElapsed;
+      return `
+        <div class="today-focus-pill is-break">
+          <span class="today-pulse is-break"></span>
+          <span class="today-focus-pill-title">休息中 · 放松一下</span>
+          <span class="today-focus-pill-clock is-break ${rem < 0 ? "is-overtime" : ""}" data-timer-clock="1">${escapeHtml(formatClock(rem))}</span>
+          <button type="button" class="today-focus-pill-stop is-break" id="kt-stop-timer" title="结束休息">${ICONS.check}</button>
+        </div>
+        ${soundBtn}
+      `;
+    }
+
+    const rem = activeTimer.mode === "pomodoro" ? activeTimer.pomodoro_minutes * 60 - initElapsed : initElapsed;
+    const isPomoOver = activeTimer.mode === "pomodoro" && rem <= 0;
+    const clockDisplay = formatClock(rem);
     const labelTitle = runningTask?.title || activeTimer.task_key || "专注中";
 
     return `
       <div class="today-focus-pill">
         <span class="today-pulse"></span>
         <span class="today-focus-pill-title" title="${escapeHtml(labelTitle)}">${escapeHtml(labelTitle)}</span>
-        <span class="today-focus-pill-clock" data-timer-clock="1">${escapeHtml(clockDisplay)}</span>
+        <span class="today-focus-pill-clock ${isPomoOver ? "is-overtime" : ""}" data-timer-clock="1">${escapeHtml(clockDisplay)}</span>
+        <button type="button" class="today-break-chip" id="kt-start-break" title="暂停专注并开始 ${breakMinutes} 分钟休息" style="${isPomoOver ? "" : "display:none"}">${ICONS.coffee}<span>${breakMinutes}m休息</span></button>
         <button type="button" class="today-focus-pill-stop" id="kt-stop-timer" title="暂停并保存本次专注时间">${ICONS.pause}</button>
       </div>
+      ${soundBtn}
     `;
   };
 
-  const liveFocusTotal = focusSecondsToday + initElapsed;
+  const liveFocusTotal = focusSecondsToday + workInitElapsed;
   const liveRemainingSec =
     runningTask && (runningTask.estimate_minutes || 0) > 0
-      ? Math.max(0, baseRemainingSec - Math.min(initElapsed, Math.max(0, (runningTask.estimate_minutes || 0) * 60 - (runningTask.spent_seconds || 0))))
+      ? Math.max(0, baseRemainingSec - Math.min(workInitElapsed, Math.max(0, (runningTask.estimate_minutes || 0) * 60 - (runningTask.spent_seconds || 0))))
       : baseRemainingSec;
 
   const tomorrowIso = addDays(today, 1);
@@ -529,8 +572,8 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
                   !compact
                     ? `<div class="today-sub-scope">${
                         allProjectsMode
-                          ? `跨全部 ${projects.length} 个项目自动聚合今日排期、进行中与逾期事项`
-                          : `当前聚焦项目：${escapeHtml(activeProject?.name || "")}`
+                          ? `跨全部 ${realProjects.length} 个项目与收集箱自动聚合今日排期、进行中与逾期事项`
+                          : `当前聚焦：${escapeHtml(activeProject?.name || "")}`
                       }</div>`
                     : ""
                 }
@@ -565,18 +608,16 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
         <div class="today-quick-card">
           <div class="today-quick-row">
             <span class="today-quick-plus">${ICONS.plus}</span>
-            <input id="kt-quick-input" class="today-quick-input" placeholder="添加今日待办，按回车立即创建..." autocomplete="off" />
+            <input id="kt-quick-input" class="today-quick-input" placeholder="添加今日待办，支持快录如：核对文档 !高 30m #科研 @每周..." autocomplete="off" />
             <button type="button" class="btn btn-primary btn-sm" id="kt-quick-add">添加</button>
           </div>
+          <div class="today-parse-preview" id="kt-parse-preview" style="display:none"></div>
           <div class="today-quick-opts">
             ${
-              allProjectsMode && projects.length > 0
+              allProjectsMode
                 ? `<select class="filter-select today-mini-sel" id="kt-quick-proj" title="归属项目">
-                    ${projects
-                      .map(
-                        (p) =>
-                          `<option value="${escapeHtml(p.id)}" ${p.id === quickProjectId ? "selected" : ""}>${p.is_active_agy ? "● " : ""}${escapeHtml(p.name)}</option>`
-                      )
+                    ${quickChoices
+                      .map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === quickProjectId ? "selected" : ""}>${escapeHtml(c.label)}</option>`)
                       .join("")}
                   </select>`
                 : ""
@@ -595,6 +636,11 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
               <option value="high" ${quickPriority === "high" ? "selected" : ""}>高优</option>
               <option value="medium" ${quickPriority === "medium" ? "selected" : ""}>中优</option>
               <option value="low" ${quickPriority === "low" ? "selected" : ""}>低优</option>
+            </select>
+            <select class="filter-select today-mini-sel" id="kt-quick-rec" title="周期重复">
+              ${RECURRENCE_OPTIONS.map(
+                (r) => `<option value="${escapeHtml(r.value)}" ${quickRecurrence === r.value ? "selected" : ""}>${r.value ? `↻ ${r.label}` : "不重复"}</option>`
+              ).join("")}
             </select>
           </div>
         </div>
@@ -630,7 +676,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
                       ? `<div class="today-empty-title">今日待办已全部完成</div>
                          <div class="today-empty-sub">今天完成了 ${buckets.doneToday.length} 项任务，累计专注 ${escapeHtml(formatDurationShort(liveFocusTotal))}。可以从下方挑入新任务，或直接收尾今日。</div>`
                       : `<div class="today-empty-title">今天还没有待办事项</div>
-                         <div class="today-empty-sub">在上方输入框按回车随手添加，或从下方待办池一键拉入今天。</div>`
+                         <div class="today-empty-sub">在上方输入框按回车随手添加（支持 <code>!高 30m #标签 @每周</code>），或从下方待办池一键拉入。</div>`
                   }
                 </div>`
           }
@@ -661,6 +707,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
                                   .slice(0, 30)
                                   .map((t) => {
                                     const deferredTomorrow = t.planned_today && t.planned_today > today;
+                                    const recLbl = formatRecurrenceLabel(t.recurrence);
                                     return `<div class="today-cand-row" data-td-open="${escapeHtml(t.id)}">
                                       <div class="today-cand-main">
                                         <span class="card-key">${escapeHtml(t.task_key)}</span>
@@ -668,6 +715,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
                                       </div>
                                       <div class="today-cand-right">
                                         ${allProjectsMode && t.project_name ? `<span class="proj-pill">${escapeHtml(t.project_name)}</span>` : ""}
+                                        ${recLbl ? `<span class="meta-chip rec-chip">${ICONS.repeat}<span>${escapeHtml(recLbl)}</span></span>` : ""}
                                         ${deferredTomorrow ? `<span class="meta-chip">已推至 ${escapeHtml((t.planned_today || "").slice(5))}</span>` : ""}
                                         ${t.status === "backlog" ? `<span class="meta-chip">待办池</span>` : ""}
                                         <button type="button" class="btn btn-sm today-pull-btn" data-td-pull="${escapeHtml(t.id)}">${ICONS.plus}<span>今日</span></button>
@@ -716,22 +764,48 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   // ---------------- Event Wiring ----------------
   const findTask = (id: string | undefined) => (id ? tasks.find((t) => t.id === id) : undefined);
 
+  const quickInput = container.querySelector<HTMLInputElement>("#kt-quick-input");
+  const previewEl = container.querySelector<HTMLElement>("#kt-parse-preview");
+
+  const updateParsePreview = () => {
+    if (!quickInput || !previewEl) return;
+    const parsed = parseQuickInput(quickInput.value, today);
+    if (parsed.chips.length > 0) {
+      previewEl.style.display = "flex";
+      previewEl.innerHTML =
+        `<span style="color:var(--k-subtle)">已识别：</span>` +
+        parsed.chips.map((c) => `<span class="meta-chip">${escapeHtml(c)}</span>`).join("");
+    } else {
+      previewEl.style.display = "none";
+      previewEl.innerHTML = "";
+    }
+  };
+  quickInput?.addEventListener("input", updateParsePreview);
+
   const submitQuickAdd = async () => {
-    const inp = container.querySelector<HTMLInputElement>("#kt-quick-input");
-    const title = inp?.value.trim() || "";
-    if (!title) return;
-    if (inp) inp.value = "";
-    const targetPid = allProjectsMode ? quickProjectId || projects[0]?.id : activeProject?.id;
+    const raw = quickInput?.value.trim() || "";
+    if (!raw) return;
+    if (quickInput) quickInput.value = "";
+    if (previewEl) {
+      previewEl.style.display = "none";
+      previewEl.innerHTML = "";
+    }
+    const parsed = parseQuickInput(raw, today);
+    const finalTitle = parsed.title || raw;
+    const targetPid = allProjectsMode ? quickProjectId || INBOX_PROJECT_ID : activeProject?.id || INBOX_PROJECT_ID;
     await opts.onQuickCreate({
-      title,
+      title: finalTitle,
       project_id: targetPid,
-      priority: quickPriority,
-      estimate_minutes: quickEstimate,
+      priority: parsed.priority ?? quickPriority,
+      estimate_minutes: parsed.estimate_minutes ?? quickEstimate,
+      labels: parsed.labels,
+      recurrence: parsed.recurrence ?? quickRecurrence,
+      target_date: parsed.target_date,
     });
   };
 
   container.querySelector("#kt-quick-add")?.addEventListener("click", () => void submitQuickAdd());
-  container.querySelector<HTMLInputElement>("#kt-quick-input")?.addEventListener("keydown", (e) => {
+  quickInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       void submitQuickAdd();
@@ -746,6 +820,9 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   container.querySelector<HTMLSelectElement>("#kt-quick-prio")?.addEventListener("change", (e) => {
     quickPriority = (e.target as HTMLSelectElement).value as TaskPriority;
   });
+  container.querySelector<HTMLSelectElement>("#kt-quick-rec")?.addEventListener("change", (e) => {
+    quickRecurrence = (e.target as HTMLSelectElement).value || "";
+  });
 
   container.querySelectorAll<HTMLButtonElement>("[data-td-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -755,6 +832,8 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   });
 
   container.querySelector("#kt-stop-timer")?.addEventListener("click", () => void opts.onStopTimer());
+  container.querySelector("#kt-start-break")?.addEventListener("click", () => void opts.onStartBreak(breakMinutes));
+  container.querySelector("#kt-toggle-sound")?.addEventListener("click", () => void opts.onToggleSound(!timerSound));
   container.querySelector("#kt-postpone-overdue")?.addEventListener("click", () => void opts.onPostponeOverdue());
 
   container.querySelector("#kt-toggle-cand")?.addEventListener("click", () => {
@@ -787,7 +866,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       e.stopPropagation();
       const task = findTask(btn.dataset.tdTimer);
       if (!task) return;
-      if (runningTaskId === task.id && activeTimer) {
+      if (runningTaskId === task.id && activeTimer && !isBreakRunning) {
         void opts.onStopTimer();
       } else {
         void opts.onToggleTimer(task, preferredTimerMode, pomodoroMinutes);
@@ -839,7 +918,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   });
 
   container.querySelector("#kt-finish-day")?.addEventListener("click", () => {
-    const liveSecs = focusSecondsToday + (activeTimer ? elapsedSince(activeTimer.started_at) : 0);
+    const liveSecs = focusSecondsToday + (activeTimer && !isBreakRunning ? elapsedSince(activeTimer.started_at) : 0);
     openFinishDayModal(document.body, {
       unfinished: unfinishedAll,
       doneCount: buckets.doneToday.length,
@@ -856,7 +935,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
     const pomoSecs = activeTimer.pomodoro_minutes * 60;
     const taskBaseSpent = runningTask?.spent_seconds || 0;
     const taskEstMin = runningTask?.estimate_minutes || 0;
-    const pomoSessionKey = `${activeTimer.task_id}:${startedAt}`;
+    const sessionKey = `${mode}:${activeTimer.task_id}:${startedAt}`;
 
     liveTickId = window.setInterval(() => {
       if (!container.isConnected) {
@@ -867,18 +946,28 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       const elap = elapsedSince(startedAt);
       const clockEl = container.querySelector<HTMLElement>("[data-timer-clock]");
       if (clockEl) {
-        if (mode === "pomodoro") {
+        if (mode === "pomodoro" || mode === "break") {
           const rem = pomoSecs - elap;
           clockEl.textContent = formatClock(rem);
           clockEl.classList.toggle("is-overtime", rem < 0);
-          if (rem <= 0 && notifiedPomoKey !== pomoSessionKey) {
-            notifiedPomoKey = pomoSessionKey;
-            showToast(`番茄钟完成！可点击暂停休息一下`);
+          if (rem <= 0 && notifiedSessionKey !== sessionKey) {
+            notifiedSessionKey = sessionKey;
+            if (mode === "break") {
+              if (timerSound) playBreakEndChime();
+              showToast("休息结束，准备进入下一轮专注！");
+            } else {
+              if (timerSound) playFocusCompleteChime();
+              const brkBtn = container.querySelector<HTMLElement>("#kt-start-break");
+              if (brkBtn) brkBtn.style.display = "inline-flex";
+              showToast(`番茄钟完成！可点击「${breakMinutes}m休息」放松一下`);
+            }
           }
         } else {
           clockEl.textContent = formatClock(elap);
         }
       }
+
+      if (mode === "break") return;
 
       const workEl = container.querySelector<HTMLElement>("[data-timer-working]");
       if (workEl) {

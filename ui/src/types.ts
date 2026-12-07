@@ -1,4 +1,5 @@
 export const ALL_PROJECTS_ID = "__all__";
+export const INBOX_PROJECT_ID = "proj_inbox";
 
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "done";
 export type TaskPriority = "urgent" | "high" | "medium" | "low" | "none";
@@ -34,7 +35,7 @@ export interface Project {
   workspace_name: string;
   exists_on_disk: boolean;
   agy_project_id: string;
-  source: "antigravity" | "manual";
+  source: "antigravity" | "manual" | "inbox";
   color: string;
   next_task_number: number;
   created_at: string;
@@ -75,6 +76,8 @@ export interface Task {
   estimate_minutes?: number;
   spent_seconds?: number;
   completed_at?: string;
+  recurrence?: string;
+  recurrence_parent_id?: string;
   position: number;
   created_at: string;
   updated_at: string;
@@ -124,7 +127,7 @@ export interface ActiveTimer {
   task_id: string;
   task_key?: string;
   started_at: string;
-  mode: "pomodoro" | "stopwatch";
+  mode: "pomodoro" | "stopwatch" | "break";
   pomodoro_minutes: number;
 }
 
@@ -136,6 +139,26 @@ export interface TodayStats {
   focus_seconds_today: number;
 }
 
+export interface InboxStats {
+  total: number;
+  done: number;
+  pending: number;
+}
+
+export interface TaskIndexItem {
+  id: string;
+  task_key: string;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  project_id: string;
+  project_name: string;
+  project_color: string;
+  due_date: string | null;
+  planned_today?: string | null;
+  recurrence?: string;
+}
+
 export interface Preferences {
   active_project_id: string;
   view_mode: ViewMode;
@@ -145,6 +168,8 @@ export interface Preferences {
   active_timer?: ActiveTimer | null;
   focus_daily?: Record<string, number>;
   pomodoro_minutes?: number;
+  break_minutes?: number;
+  timer_sound?: boolean;
   [key: string]: unknown;
 }
 
@@ -210,6 +235,8 @@ export interface SwarmItem {
 
 export interface Snapshot {
   projects: Project[];
+  inbox_project?: Project;
+  inbox_stats?: InboxStats;
   total_stats: ProjectStats;
   today_stats?: TodayStats;
   active_project_id: string;
@@ -217,6 +244,7 @@ export interface Snapshot {
   requested_workspace_path?: string;
   requested_view?: string;
   tasks: Task[];
+  all_tasks_index?: TaskIndexItem[];
   conversations: ConversationItem[];
   swarms: SwarmItem[];
   label_palette: LabelItem[];
@@ -224,6 +252,7 @@ export interface Snapshot {
   today: string;
   data_dir?: string;
   saved_task?: Task;
+  spawned_task?: Task;
   saved_project?: Project;
   sync_result?: { discovered: number; added: number; updated: number };
   import_result?: { imported: number; skipped: number };

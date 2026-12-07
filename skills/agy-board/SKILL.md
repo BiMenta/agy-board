@@ -17,4 +17,4 @@ description: >-
 - `board_list_swarms(project_id?, workspace_path?)`: 查看单项目或 `__all__` 全部项目下的原生 Swarm、成员状态、`workstreams` 工作流进度与告警。
 - `board_sync_swarm(swarm_id, project_id?)`: 将指定 Swarm 的 `workstreams`（或 Worker 成员）幂等同步到项目甘特图与看板任务，自动映射状态并保留手动排期。
 - `board_scan_workspace(project_id?, workspace_path?, auto_import?)`: 只读扫描项目绑定目录中的 Markdown 待办与 Git 分支/提交，可选一键导入。
-- `board_list_projects` / `board_list_tasks(today_only?)` / `board_create_task(planned_today?, estimate_minutes?)` / `board_update_task` / `board_delete_task` / `board_export_project`。
+- `board_list_projects` / `board_list_tasks(today_only?)` / `board_create_task(project_id="inbox"|..., planned_today?, estimate_minutes?, recurrence?)` / `board_update_task(project_id?, recurrence?, ...)` / `board_delete_task` / `board_export_project`。

@@ -55,6 +55,10 @@ TASK_SCHEMA_PROPS: dict[str, Any] = {
     "planned_today": {"type": ["string", "null"], "description": "今日待办固定/顺延日期 (YYYY-MM-DD) 或 null"},
     "estimate_minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "预计耗时（分钟）"},
     "spent_seconds": {"type": "integer", "minimum": 0, "description": "已专注累计秒数"},
+    "recurrence": {
+        "type": "string",
+        "description": "周期重复规则：''(不重复)、'daily'、'weekdays'、'weekly'、'monthly' 或 'after:Nd'（完成后N天）",
+    },
     "assignee": {"type": "string", "description": "负责人名称"},
     "labels": {
         "type": "array",
@@ -263,6 +267,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "task_id": {"type": "string", "minLength": 1, "description": "任务 ID 或编号（如 BICV-1）"},
+                "project_id": {"type": "string", "description": "可选：转移任务到目标项目 ID、Key、名称或 'inbox'"},
                 **TASK_SCHEMA_PROPS,
             },
             "required": ["task_id"],
@@ -430,6 +435,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "task_id": {"type": "string"},
                 "project_id": {"type": "string"},
+                "move_to_project_id": {"type": "string"},
                 "return_project_id": {"type": "string"},
                 "position": {"type": "number"},
                 **TASK_SCHEMA_PROPS,
@@ -524,8 +530,8 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {"type": "string", "enum": ["start", "stop"]},
                 "task_id": {"type": "string"},
-                "mode": {"type": "string", "enum": ["pomodoro", "stopwatch"]},
-                "pomodoro_minutes": {"type": "integer", "minimum": 5, "maximum": 120},
+                "mode": {"type": "string", "enum": ["pomodoro", "stopwatch", "break"]},
+                "pomodoro_minutes": {"type": "integer", "minimum": 1, "maximum": 120},
                 "return_project_id": {"type": "string"},
             },
             "required": ["action"],
@@ -764,6 +770,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             planned_today=args.get("planned_today"),
             estimate_minutes=args.get("estimate_minutes"),
             spent_seconds=args.get("spent_seconds"),
+            recurrence=str(args.get("recurrence") or ""),
         )
         return {"task": task}
     if name == "board_update_task":
@@ -862,9 +869,17 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         raise ValueError(f"Unsupported project action: {action}")
     if name == "board_app_save_task":
         tid = args.get("task_id")
+        spawned_task = None
         if tid:
-            patch = {k: v for k, v in args.items() if k not in {"task_id", "project_id", "return_project_id"}}
+            patch = {
+                k: v
+                for k, v in args.items()
+                if k not in {"task_id", "project_id", "move_to_project_id", "return_project_id"}
+            }
+            if args.get("move_to_project_id"):
+                patch["project_id"] = args["move_to_project_id"]
             task = store.update_task(str(tid), patch)
+            spawned_task = task.pop("spawned_task", None)
         else:
             task = store.create_task(
                 title=str(args.get("title") or ""),
@@ -882,10 +897,13 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
                 planned_today=args.get("planned_today"),
                 estimate_minutes=args.get("estimate_minutes"),
                 spent_seconds=args.get("spent_seconds"),
+                recurrence=str(args.get("recurrence") or ""),
             )
         ret_pid = args.get("return_project_id") or task["project_id"]
         snap = store.get_snapshot(project_id=ret_pid)
         snap["saved_task"] = task
+        if spawned_task:
+            snap["spawned_task"] = spawned_task
         return snap
     if name == "board_app_delete_task":
         res = store.delete_task(str(args["task_id"]))

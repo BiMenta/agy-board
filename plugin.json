@@ -1,8 +1,8 @@
 {
   "name": "agy-board",
   "displayName": "Agy Board",
-  "version": "1.3.0",
-  "description": "Kaneo-inspired local project management, Today focus to-do with Pomodoro timer, interactive Gantt chart, Kanban board, and native Swarm two-way hub for Antigravity.",
+  "version": "1.4.0",
+  "description": "Kaneo-inspired local personal workbench for Antigravity: Inbox, Today focus with Pomodoro/break chime, recurring tasks, Cmd+K command palette, interactive Gantt, Kanban, and Swarm hub.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/BiMenta/agy-board",
   "suggestedPrompts": [

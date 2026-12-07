@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.agy_sync import decode_file_uri, discover_agy_projects, scan_workspace_folders
 from server.mcp_server import AUXPANE_URI, MIME_MCP_APP, WORKSPACE_URI, handle_message
-from server.store import ALL_PROJECTS_ID, KaneoStore
+from server.store import ALL_PROJECTS_ID, INBOX_PROJECT_ID, KaneoStore, _compute_next_recurrence_date
 from server.swarm_sync import discover_swarms
 
 
@@ -540,6 +540,127 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
 
             # Future task remained untouched
             self.assertEqual(store.get_task(t_future["id"])["due_date"], iso(7))
+
+    def test_inbox_triage_recurrence_spawning_and_break_timer(self) -> None:
+        from datetime import date, timedelta
+
+        today = date.today()
+        iso = lambda delta: (today + timedelta(days=delta)).isoformat()
+
+        # Verify pure date math edge cases (month-end clamping & weekday skipping)
+        self.assertEqual(_compute_next_recurrence_date("monthly", "2026-01-31", "2026-01-31"), "2026-02-28")
+        self.assertEqual(_compute_next_recurrence_date("monthly", "2028-01-31", "2028-01-31"), "2028-02-29")
+        # 2026-12-04 is Friday -> next weekday is Monday 2026-12-07
+        self.assertEqual(_compute_next_recurrence_date("weekdays", "2026-12-04", "2026-12-04"), "2026-12-07")
+        self.assertEqual(_compute_next_recurrence_date("after:3d", "2026-12-01", "2026-12-07"), "2026-12-10")
+
+        with tempfile.TemporaryDirectory() as td:
+            store = KaneoStore(data_dir=Path(td), seed_demo=False, sync_agy=False)
+            target_proj = store.create_project(name="核心工程", key="ENG")
+
+            # Before first inbox task, snapshot still exposes virtual inbox_project + zero inbox_stats
+            snap0 = store.get_snapshot()
+            self.assertEqual(snap0["inbox_project"]["id"], INBOX_PROJECT_ID)
+            self.assertEqual(snap0["inbox_stats"]["pending"], 0)
+
+            # Creating a task via "inbox" alias auto-creates built-in proj_inbox
+            inb_task = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_create_task",
+                        "arguments": {
+                            "project_id": "inbox",
+                            "title": "随手记：准备周五组会分享",
+                            "recurrence": "weekly",
+                            "due_date": iso(0),
+                            "planned_today": iso(0),
+                            "subtasks": [{"title": "整理实验图表", "done": True}],
+                        },
+                    },
+                },
+            )["structuredContent"]["task"]
+            self.assertEqual(inb_task["project_id"], INBOX_PROJECT_ID)
+            self.assertEqual(inb_task["task_key"], "INB-1")
+            self.assertEqual(inb_task["recurrence"], "weekly")
+
+            # Built-in Inbox cannot be deleted
+            with self.assertRaises(ValueError):
+                store.delete_project(INBOX_PROJECT_ID)
+
+            # Move task from Inbox to target project -> renumbered as ENG-1
+            moved_snap = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_app_save_task",
+                        "arguments": {
+                            "task_id": inb_task["id"],
+                            "move_to_project_id": target_proj["id"],
+                            "return_project_id": ALL_PROJECTS_ID,
+                        },
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(moved_snap["saved_task"]["project_id"], target_proj["id"])
+            self.assertEqual(moved_snap["saved_task"]["task_key"], "ENG-1")
+            self.assertEqual(moved_snap["inbox_stats"]["total"], 0)
+            self.assertEqual(len(moved_snap["all_tasks_index"]), 1)
+
+            # Completing a recurring task spawns exactly 1 next occurrence with reset subtasks
+            done_snap = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_app_save_task",
+                        "arguments": {
+                            "task_id": inb_task["id"],
+                            "status": "done",
+                            "return_project_id": target_proj["id"],
+                        },
+                    },
+                },
+            )["structuredContent"]
+            spawned = done_snap.get("spawned_task")
+            self.assertIsNotNone(spawned)
+            self.assertEqual(spawned["task_key"], "ENG-2")
+            self.assertEqual(spawned["status"], "todo")
+            self.assertEqual(spawned["due_date"], iso(7))
+            self.assertEqual(spawned["recurrence"], "weekly")
+            self.assertEqual(spawned["subtasks"][0]["done"], False)
+
+            # Re-opening and re-completing the original task must NOT duplicate the spawned child
+            store.update_task(inb_task["id"], {"status": "todo"})
+            again = store.update_task(inb_task["id"], {"status": "done"})
+            self.assertNotIn("spawned_task", again)
+            self.assertEqual(len(store.list_tasks(project_id=target_proj["id"])), 2)
+
+            # Break timer starts without task_id and stopping it does not pollute focus_daily
+            brk_start = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_app_timer",
+                        "arguments": {"action": "start", "mode": "break", "pomodoro_minutes": 5},
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(brk_start["preferences"]["active_timer"]["mode"], "break")
+            self.assertEqual(brk_start["preferences"]["active_timer"]["pomodoro_minutes"], 5)
+
+            brk_stop = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {"name": "board_app_timer", "arguments": {"action": "stop"}},
+                },
+            )["structuredContent"]
+            self.assertIsNone(brk_stop["preferences"]["active_timer"])
+            self.assertEqual(brk_stop["today_stats"]["focus_seconds_today"], 0)
 
     def test_launcher_stdio_roundtrip(self) -> None:
         launcher = ROOT / "bin" / "agy-board-server"

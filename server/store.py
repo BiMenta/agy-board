@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import calendar
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -18,9 +19,12 @@ from server.swarm_sync import discover_swarms
 
 
 ALL_PROJECTS_ID = "__all__"
+INBOX_PROJECT_ID = "proj_inbox"
+INBOX_ALIASES = {"proj_inbox", "inbox", "inb", "收集箱", "日常", "收集箱 · 日常"}
 
 VALID_STATUSES = ("backlog", "todo", "in_progress", "in_review", "done")
 VALID_PRIORITIES = ("urgent", "high", "medium", "low", "none")
+RECURRENCE_AFTER_RE = re.compile(r"^after:(\d{1,3})d$")
 
 STATUS_LABELS_ZH = {
     "backlog": "待办池",
@@ -62,6 +66,55 @@ AUTO_PROJECT_COLORS = [
 ]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _normalize_recurrence(raw: Any) -> str:
+    if raw is None:
+        return ""
+    s = str(raw).strip().lower()
+    if not s or s in {"none", "off", "null"}:
+        return ""
+    if s in {"daily", "weekdays", "weekly", "monthly"}:
+        return s
+    m = RECURRENCE_AFTER_RE.match(s)
+    if m:
+        days = int(m.group(1))
+        if 1 <= days <= 365:
+            return f"after:{days}d"
+    raise ValueError(
+        f"Invalid recurrence {raw!r}. Expected '', 'daily', 'weekdays', 'weekly', 'monthly', or 'after:Nd'."
+    )
+
+
+def _compute_next_recurrence_date(recurrence: str, base_iso: str | None, today_iso: str) -> str:
+    today_dt = date.fromisoformat(today_iso)
+    base_dt = date.fromisoformat(base_iso) if base_iso else today_dt
+
+    if recurrence == "daily":
+        return (max(today_dt, base_dt) + timedelta(days=1)).isoformat()
+    if recurrence == "weekdays":
+        cand = max(today_dt, base_dt) + timedelta(days=1)
+        while cand.weekday() >= 5:
+            cand += timedelta(days=1)
+        return cand.isoformat()
+    if recurrence == "weekly":
+        cand = base_dt + timedelta(days=7)
+        while cand <= today_dt:
+            cand += timedelta(days=7)
+        return cand.isoformat()
+    if recurrence == "monthly":
+        cand = base_dt
+        while True:
+            year = cand.year + (1 if cand.month == 12 else 0)
+            month = 1 if cand.month == 12 else cand.month + 1
+            last_day = calendar.monthrange(year, month)[1]
+            cand = date(year, month, min(base_dt.day, last_day))
+            if cand > today_dt:
+                return cand.isoformat()
+    m = RECURRENCE_AFTER_RE.match(recurrence)
+    if m:
+        return (today_dt + timedelta(days=int(m.group(1)))).isoformat()
+    return (today_dt + timedelta(days=1)).isoformat()
 
 
 def _now_iso() -> str:
@@ -268,6 +321,8 @@ class KaneoStore:
                     estimate_minutes INTEGER NOT NULL DEFAULT 0,
                     spent_seconds INTEGER NOT NULL DEFAULT 0,
                     completed_at TEXT NOT NULL DEFAULT '',
+                    recurrence TEXT NOT NULL DEFAULT '',
+                    recurrence_parent_id TEXT NOT NULL DEFAULT '',
                     position REAL NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -307,10 +362,15 @@ class KaneoStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN spent_seconds INTEGER NOT NULL DEFAULT 0")
             if "completed_at" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT NOT NULL DEFAULT ''")
+            if "recurrence" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT ''")
+            if "recurrence_parent_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN recurrence_parent_id TEXT NOT NULL DEFAULT ''")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_agy ON projects(agy_project_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_swarm ON tasks(linked_swarm_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_planned_today ON tasks(planned_today)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_rec_parent ON tasks(recurrence_parent_id)")
 
     def _seed_if_empty(self) -> None:
         with self._lock, self._connect() as conn:
@@ -581,6 +641,8 @@ class KaneoStore:
             "estimate_minutes": int(row["estimate_minutes"] or 0),
             "spent_seconds": int(row["spent_seconds"] or 0),
             "completed_at": row["completed_at"] or "",
+            "recurrence": row["recurrence"] or "",
+            "recurrence_parent_id": row["recurrence_parent_id"] or "",
             "position": float(row["position"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -604,6 +666,8 @@ class KaneoStore:
             "active_timer": None,
             "focus_daily": {},
             "pomodoro_minutes": 25,
+            "break_minutes": 5,
+            "timer_sound": True,
         }
         with self._lock, self._connect() as conn:
             for row in conn.execute("SELECT key, value_json FROM preferences"):
@@ -701,10 +765,37 @@ class KaneoStore:
             key=lambda p: (
                 0 if p.get("matches_workspace") else 1,
                 0 if p.get("is_active_agy") else 1,
-                0 if p.get("source") == "antigravity" else 1,
+                0 if p.get("source") == "antigravity" else (2 if p.get("source") == "inbox" else 1),
             )
         )
         return projects
+
+    def ensure_inbox_project(self) -> dict[str, Any]:
+        """Ensure the built-in lightweight Inbox ('收集箱 · 日常') project exists in SQLite."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (INBOX_PROJECT_ID,)).fetchone()
+            if row is None:
+                now = _now_iso()
+                conn.execute(
+                    """
+                    INSERT INTO projects (
+                        id, name, key, description, workspace_path, workspace_paths_json,
+                        agy_project_id, source, color, next_task_number, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, '', '[]', '', 'inbox', ?, 1, ?, ?)
+                    """,
+                    (
+                        INBOX_PROJECT_ID,
+                        "收集箱 · 日常",
+                        "INB",
+                        "内置轻量个人收集箱：随手记下的日常待办与灵感，无需绑定代码项目，随时可转入任意具体项目。",
+                        "#6366f1",
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (INBOX_PROJECT_ID,)).fetchone()
+            stats_map = self._project_stats_map(conn)
+        return self._row_to_project(row, stats_map.get(INBOX_PROJECT_ID))
 
     @staticmethod
     def _workspace_matches(project_wp: str, target_wp: str) -> bool:
@@ -743,6 +834,8 @@ class KaneoStore:
         needle = (project_id_or_key or "").strip()
         if not needle or needle == ALL_PROJECTS_ID:
             return None
+        if needle.lower() in INBOX_ALIASES:
+            needle = INBOX_PROJECT_ID
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 """
@@ -868,6 +961,8 @@ class KaneoStore:
         return self._row_to_project(updated, stats_map.get(project_id))
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
+        if project_id == INBOX_PROJECT_ID:
+            raise ValueError("内置收集箱不可删除。")
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT id, name FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
@@ -885,6 +980,8 @@ class KaneoStore:
     ) -> str | None:
         if project_id == ALL_PROJECTS_ID:
             return ALL_PROJECTS_ID
+        if project_id and project_id.strip().lower() in INBOX_ALIASES:
+            return self.ensure_inbox_project()["id"]
         if project_id:
             proj = self.get_project(project_id)
             if proj:
@@ -1070,6 +1167,8 @@ class KaneoStore:
         planned_today: str | None = None,
         estimate_minutes: int | None = None,
         spent_seconds: int | None = None,
+        recurrence: str = "",
+        recurrence_parent_id: str = "",
     ) -> dict[str, Any]:
         clean_title = title.strip()
         if not clean_title:
@@ -1085,6 +1184,7 @@ class KaneoStore:
             s_date, d_date = d_date, s_date
         est_min = max(0, min(int(estimate_minutes or 0), 24 * 60))
         spent_sec = max(0, int(spent_seconds or 0))
+        norm_rec = _normalize_recurrence(recurrence)
 
         target_pid = None if project_id == ALL_PROJECTS_ID else project_id
         resolved_pid = self.resolve_project_id(
@@ -1135,8 +1235,9 @@ class KaneoStore:
                     labels_json, subtasks_json, blocked_by_json, linked_files_json,
                     linked_conversation_id, linked_swarm_id, linked_workstream_id,
                     planned_today, estimate_minutes, spent_seconds, completed_at,
+                    recurrence, recurrence_parent_id,
                     position, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -1161,6 +1262,8 @@ class KaneoStore:
                     est_min,
                     spent_sec,
                     now if status == "done" else "",
+                    norm_rec,
+                    (recurrence_parent_id or "").strip()[:64],
                     position,
                     now,
                     now,
@@ -1245,6 +1348,26 @@ class KaneoStore:
         if "spent_seconds" in patch and patch["spent_seconds"] is not None:
             spent_seconds = max(0, int(patch["spent_seconds"]))
 
+        recurrence = existing.get("recurrence") or ""
+        if "recurrence" in patch:
+            recurrence = _normalize_recurrence(patch["recurrence"])
+
+        # Optional cross-project move (e.g. triage from Inbox -> real project)
+        target_project_id = existing["project_id"]
+        if "project_id" in patch and patch["project_id"] is not None:
+            raw_pid = str(patch["project_id"]).strip()
+            if raw_pid and raw_pid != ALL_PROJECTS_ID:
+                if raw_pid.lower() in INBOX_ALIASES:
+                    resolved_target = self.ensure_inbox_project()["id"]
+                else:
+                    dest_proj = self.get_project(raw_pid)
+                    if not dest_proj:
+                        raise ValueError(f"Project not found: {raw_pid}")
+                    resolved_target = dest_proj["id"]
+                if resolved_target != existing["project_id"]:
+                    target_project_id = resolved_target
+                    blocked_by = []  # clear cross-project dependencies safely
+
         now = _now_iso()
         completed_at = existing.get("completed_at") or ""
         if status == "done" and existing["status"] != "done":
@@ -1260,18 +1383,39 @@ class KaneoStore:
                 if res_stop.get("task") and "spent_seconds" not in patch:
                     spent_seconds = int(res_stop["task"]["spent_seconds"])
 
+        new_number = existing["number"]
+        new_task_key = existing["task_key"]
         with self._lock, self._connect() as conn:
+            if target_project_id != existing["project_id"]:
+                dest_row = conn.execute(
+                    "SELECT id, key, next_task_number FROM projects WHERE id = ?", (target_project_id,)
+                ).fetchone()
+                if not dest_row:
+                    raise ValueError(f"Project not found: {target_project_id}")
+                new_number = int(dest_row["next_task_number"])
+                new_task_key = f"{dest_row['key']}-{new_number}"
+                conn.execute(
+                    "UPDATE projects SET next_task_number = ?, updated_at = ? WHERE id = ?",
+                    (new_number + 1, now, target_project_id),
+                )
+                conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, existing["project_id"]))
+
             conn.execute(
                 """
                 UPDATE tasks SET
+                    project_id = ?, number = ?, task_key = ?,
                     title = ?, description = ?, status = ?, priority = ?,
                     start_date = ?, due_date = ?, assignee = ?,
                     labels_json = ?, subtasks_json = ?, blocked_by_json = ?,
                     linked_files_json = ?, planned_today = ?, estimate_minutes = ?,
-                    spent_seconds = ?, completed_at = ?, position = ?, updated_at = ?
+                    spent_seconds = ?, completed_at = ?, recurrence = ?,
+                    position = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
+                    target_project_id,
+                    new_number,
+                    new_task_key,
                     title[:240],
                     description,
                     status,
@@ -1287,17 +1431,50 @@ class KaneoStore:
                     estimate_minutes,
                     spent_seconds,
                     completed_at,
+                    recurrence,
                     position,
                     now,
                     existing["id"],
                 ),
             )
-            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, existing["project_id"]))
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, target_project_id))
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (existing["id"],)).fetchone()
             prow = conn.execute(
-                "SELECT id, name, key, color FROM projects WHERE id = ?", (existing["project_id"],)
+                "SELECT id, name, key, color FROM projects WHERE id = ?", (target_project_id,)
             ).fetchone()
-        return self._row_to_task(row, dict(prow) if prow else None)
+            already_spawned = None
+            if status == "done" and existing["status"] != "done" and recurrence:
+                already_spawned = conn.execute(
+                    "SELECT id FROM tasks WHERE recurrence_parent_id = ? LIMIT 1", (existing["id"],)
+                ).fetchone()
+
+        result = self._row_to_task(row, dict(prow) if prow else None)
+
+        # Idempotent recurring task spawning on completion
+        if status == "done" and existing["status"] != "done" and recurrence and already_spawned is None:
+            today_iso = date.today().isoformat()
+            base_iso = due_date or planned_today or today_iso
+            next_date = _compute_next_recurrence_date(recurrence, base_iso, today_iso)
+            reset_subs = [{"title": s["title"], "done": False} for s in subtasks]
+            spawned = self.create_task(
+                project_id=target_project_id,
+                title=title,
+                description=description,
+                status="todo",
+                priority=priority,
+                start_date=next_date,
+                due_date=next_date,
+                planned_today=next_date,
+                assignee=assignee,
+                labels=labels,
+                subtasks=reset_subs,
+                linked_files=linked_files,
+                estimate_minutes=estimate_minutes,
+                recurrence=recurrence,
+                recurrence_parent_id=existing["id"],
+            )
+            result["spawned_task"] = spawned
+        return result
 
     def delete_task(self, task_id_or_key: str) -> dict[str, Any]:
         existing = self.get_task(task_id_or_key)
@@ -1320,7 +1497,10 @@ class KaneoStore:
         now_utc = now_dt or datetime.now(timezone.utc).replace(microsecond=0)
         prefs = self.get_preferences()
         timer = prefs.get("active_timer")
-        if not isinstance(timer, dict) or not timer.get("task_id"):
+        if not isinstance(timer, dict):
+            return (None, 0)
+        if timer.get("mode") == "break" or not timer.get("task_id"):
+            self.set_preferences({"active_timer": None})
             return (None, 0)
 
         tid = str(timer["task_id"])
@@ -1387,6 +1567,31 @@ class KaneoStore:
                     "active_timer": None,
                 }
 
+            timer_mode = mode if mode in {"pomodoro", "stopwatch", "break"} else "pomodoro"
+            if timer_mode == "break":
+                prev_task, prev_elapsed = self._commit_running_timer()
+                prefs = self.get_preferences()
+                brk_min = (
+                    max(1, min(int(pomodoro_minutes), 60))
+                    if pomodoro_minutes is not None
+                    else int(prefs.get("break_minutes") or 5)
+                )
+                active_timer = {
+                    "task_id": "",
+                    "task_key": "",
+                    "started_at": _now_iso(),
+                    "mode": "break",
+                    "pomodoro_minutes": brk_min,
+                }
+                self.set_preferences({"active_timer": active_timer, "break_minutes": brk_min})
+                return {
+                    "action": "start",
+                    "task": None,
+                    "previous_task": prev_task,
+                    "previous_elapsed_seconds": prev_elapsed,
+                    "active_timer": active_timer,
+                }
+
             if not task_id:
                 raise ValueError("task_id is required to start timer.")
             target = self.get_task(task_id)
@@ -1402,7 +1607,6 @@ class KaneoStore:
                 if pomodoro_minutes is not None
                 else int(prefs.get("pomodoro_minutes") or 25)
             )
-            timer_mode = mode if mode in {"pomodoro", "stopwatch"} else "pomodoro"
             today_iso = date.today().isoformat()
 
             # Promote todo/backlog to in_progress & pin into today when focus starts
@@ -1991,8 +2195,55 @@ class KaneoStore:
         global_done_today = sum(1 for t in all_tasks_global if self._classify_today_task(t, today_iso) == "done_today")
         daily_focus = prefs.get("focus_daily") if isinstance(prefs.get("focus_daily"), dict) else {}
 
+        inbox_proj = next((p for p in projects if p["id"] == INBOX_PROJECT_ID), None)
+        inbox_tasks = [t for t in all_tasks_global if t["project_id"] == INBOX_PROJECT_ID]
+        inbox_stats = {
+            "total": len(inbox_tasks),
+            "done": sum(1 for t in inbox_tasks if t["status"] == "done"),
+            "pending": sum(1 for t in inbox_tasks if t["status"] != "done"),
+        }
+        inbox_descriptor = inbox_proj or {
+            "id": INBOX_PROJECT_ID,
+            "name": "收集箱 · 日常",
+            "key": "INB",
+            "description": "内置轻量个人收集箱：随手记下的日常待办与灵感。",
+            "workspace_path": "",
+            "workspace_paths": [],
+            "workspace_name": "",
+            "exists_on_disk": True,
+            "agy_project_id": "",
+            "source": "inbox",
+            "color": "#6366f1",
+            "next_task_number": 1,
+            "created_at": "",
+            "updated_at": "",
+            "conversation_count": 0,
+            "running_count": 0,
+            "last_active_at": "",
+            "is_active_agy": False,
+            "stats": {"total": 0, "done": 0, "in_progress": 0, "scheduled": 0, "backlog": 0},
+        }
+        all_tasks_index = [
+            {
+                "id": t["id"],
+                "task_key": t["task_key"],
+                "title": t["title"],
+                "status": t["status"],
+                "priority": t["priority"],
+                "project_id": t["project_id"],
+                "project_name": t.get("project_name", ""),
+                "project_color": t.get("project_color", "#18181b"),
+                "due_date": t["due_date"],
+                "planned_today": t.get("planned_today"),
+                "recurrence": t.get("recurrence", ""),
+            }
+            for t in all_tasks_global[:400]
+        ]
+
         return {
             "projects": projects,
+            "inbox_project": inbox_descriptor,
+            "inbox_stats": inbox_stats,
             "total_stats": total_stats,
             "today_stats": {
                 "overdue": global_overdue,
@@ -2006,6 +2257,7 @@ class KaneoStore:
             "requested_workspace_path": _normalize_path(workspace_path),
             "requested_view": view or "",
             "tasks": tasks,
+            "all_tasks_index": all_tasks_index,
             "conversations": conversations,
             "swarms": scoped_swarms,
             "label_palette": list(seen_labels.values()),
@@ -2161,6 +2413,7 @@ class KaneoStore:
                         planned_today=t_item.get("planned_today"),
                         estimate_minutes=t_item.get("estimate_minutes"),
                         spent_seconds=t_item.get("spent_seconds"),
+                        recurrence=str(t_item.get("recurrence") or ""),
                     )
                     imported_tasks += 1
             return {

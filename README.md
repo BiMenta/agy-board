@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="Agy Board Logo" />
   <h1>Agy Board</h1>
-  <p><strong>Antigravity 本地个人工作台与 AI 调度中枢（收集箱 · 今日待办与番茄钟 · Cmd+K 速记 · 甘特图 · 看板 · Swarm 联动）</strong></p>
+  <p><strong>Antigravity 本地个人工作台与 AI 调度中枢（收集箱 · 今日待办与 7 天负荷 · 复盘周报 · Cmd+K 速记 · 甘特图 · 看板 · Swarm 联动）</strong></p>
   <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite | MIT License</p>
 </div>
 
@@ -15,7 +15,7 @@
 
 ![跨项目全局甘特图](docs/screenshots/gantt-portfolio-light.png)
 
-### 2. 今日待办专注视图（收集箱 · 周期重复 · 番茄钟提示音与休息 · 一键结束今日）
+### 2. 今日待办专注视图（收集箱 · 未来 7 天拖拽负荷条 · 周期重复 · 番茄钟提示音与休息）
 
 ![今日待办浅色模式](docs/screenshots/today-focus-light.png)
 
@@ -28,15 +28,26 @@
 
 </details>
 
-### 3. 四列敏捷看板（待办 / 进行中 / 评审中 / 已完成）
+### 3. 复盘统计与一键日报 / 周报生成器（专注趋势 · 项目占比 · Git & 会话自动聚合）
+
+![复盘统计与一键周报浅色模式](docs/screenshots/review-insights-light.png)
+
+<details>
+<summary>点击查看深色模式（Dark Theme）预览</summary>
+
+![复盘统计与一键周报深色模式](docs/screenshots/review-insights-dark.png)
+
+</details>
+
+### 4. 四列敏捷看板（待办 / 进行中 / 评审中 / 已完成）
 
 ![四列敏捷看板](docs/screenshots/kanban-board-light.png)
 
-### 4. 原生 Swarm 多智能体团队联动监控（深色模式）
+### 5. 原生 Swarm 多智能体团队联动监控（深色模式）
 
 ![Swarm 多智能体团队联动监控](docs/screenshots/swarm-monitor-dark.png)
 
-### 5. 右侧辅助面板（对话旁随时操作今日待办与紧凑甘特图）
+### 6. 右侧辅助面板（对话旁随时操作今日待办与紧凑甘特图）
 
 | 右侧面板 · 今日待办 & 专注计时 | 右侧面板 · 紧凑甘特图 & 依赖连线 |
 | :---: | :---: |
@@ -59,12 +70,16 @@
    - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
 4. **个人工作台核心效率套件（收集箱 · 今日待办 · 周期重复 · `Cmd+K` 键盘流）**
    - **内置「收集箱 · 日常 (`INB`)」**：随手记录个人杂事与灵感，无需强绑代码项目；随时可在任务抽屉一键转入任意具体项目并自动重新编号。
+   - **未来 7 天负荷条 & 拖拽分流**：今日页顶部直观展示未来 7 天每日任务数、预估工时与过载提示，支持直接把过载任务卡拖拽到任意日期改期，点击日期可就地预览并拉回今天。
    - **自动聚合今日聚焦 & 行内快录语法**：跨全部项目与收集箱自动聚合**已逾期、今日排期、进行中/评审中**任务，输入框直接支持 `准备汇报 !高 45m #科研 @每周` 等实时语法解析预览。
    - **周期重复任务（Recurring Tasks）**：支持**每天 / 工作日 / 每周 / 每月 / 完成后 N 天**重复，勾选完成后幂等生成下一期任务并重置子任务。
    - **番茄钟提示音 & 休息倒计时**：支持番茄钟 25m / 正计时 / 5m 休息模式（休息不计入工作时长），倒计时结束自动播放柔和 Web Audio 提示音（可一键静音）。
-   - **`Cmd+K` 全局命令面板与快捷键**：支持跨项目模糊搜任务、一键速记到收集箱、切换视图与启停计时；单键快捷键支持 `T`（今日）/ `I`（收集箱）/ `G`（甘特）/ `B`（看板）/ `L`（清单）/ `N`（新建）/ `Space`（计时）/ `?`（速查）。
+   - **`Cmd+K` 全局命令面板与快捷键**：支持跨项目模糊搜任务、一键速记到收集箱、切换视图与启停计时；单键快捷键支持 `T`（今日）/ `I`（收集箱）/ `R`（复盘）/ `G`（甘特）/ `B`（看板）/ `L`（清单）/ `N`（新建）/ `Space`（计时）/ `?`（速查）。
    - **「结束今日 (Finish Day)」一键复盘**：汇总今日完成与专注时长，将未完成任务顺延到明天（保留多天甘特图原有排期）或移回待办池。
-5. **Kaneo 风格极简甘特图与看板交互**
+5. **复盘统计与一键日报 / 周报生成器**
+   - 内置纯 SVG **每日专注与完成趋势图**、**项目投入占比分布**及连续推进天数（Streak）与计划达成率 KPI。
+   - 一键生成 **今日日报 / 近 7 天周报 / 近 30 天复盘 Markdown**，自动融合已完成任务、累计专注工时、绑定工作区真实 Git 提交与 Antigravity 会话记录，支持按需勾选开关、直接微调、一键复制或下载 `.md` 文件。
+6. **Kaneo 风格极简甘特图与看板交互**
    - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
    - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
    - 支持周期翻页、日期选择器、**回到今天**高亮定位、时间轴缩放（紧凑 / 标准 / 宽松）、**极简灰 / 状态着色**风格切换、`blocked_by` 前置依赖连线，以及底部未排期任务托盘。
@@ -139,6 +154,7 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 | `board_update_task` | 按 `task_id` 或任务编号更新状态、周期重复、耗时、排期，或通过 `project_id` 跨项目转移任务 |
 | `board_delete_task` | 删除指定任务 |
 | `board_finish_day` | 结束今日工作流：停止计时器并将未完成任务一键顺延到明天或退回待办池 |
+| `board_generate_report` | 生成今日日报 / 近 7 天周报 / 近 30 天复盘统计与 Markdown 报告（融合任务、专注工时、Git 提交与会话） |
 | `board_export_project` | 导出为 JSON 或含 Mermaid 甘特图的 Markdown |
 
 ---
@@ -177,10 +193,11 @@ agy-board/
 ├── server/
 │   ├── agy_sync.py             # Antigravity 项目发现、会话活跃度与工作区待办扫描（只读）
 │   ├── swarm_sync.py           # 原生 Swarm (members.json / view.json / board.jsonl) 解析（只读）
+│   ├── review.py               # 专注统计、项目分布、本地 Git 提交聚合与日报/周报 Markdown 生成
 │   ├── store.py                # SQLite 本地持久化、今日待办/计时、Swarm 同步与导入导出
 │   └── mcp_server.py           # 零依赖 stdio JSON-RPC 2.0 MCP Server + MCP Apps 托管
 ├── ui/
-│   ├── src/                    # TypeScript 源码（今日待办、收集箱、Cmd+K 命令面板、快录解析、甘特图、看板、Swarm、双入口）
+│   ├── src/                    # TypeScript 源码（今日待办与7天负荷、复盘周报、收集箱、Cmd+K、甘特图、看板、Swarm）
 │   ├── build.mjs               # esbuild 单文件 HTML 构建脚本
 │   └── dist/                   # 预构建单文件 MCP App (workspace.html / auxpane.html)
 ├── rules/AGENTS.md             # Antigravity & Swarm 自动协作规则

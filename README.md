@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="Agy Board Logo" />
   <h1>Agy Board</h1>
-  <p><strong>Antigravity 本地项目管理与 AI 调度中枢（今日待办专注清单 · Kaneo 风格甘特图 · 看板 · Swarm 双向联动）</strong></p>
+  <p><strong>Antigravity 本地个人工作台与 AI 调度中枢（收集箱 · 今日待办与番茄钟 · Cmd+K 速记 · 甘特图 · 看板 · Swarm 联动）</strong></p>
   <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite | MIT License</p>
 </div>
 
@@ -15,14 +15,16 @@
 
 ![跨项目全局甘特图](docs/screenshots/gantt-portfolio-light.png)
 
-### 2. 今日待办专注视图（自动聚合 · 番茄钟计时 · 一键结束今日）
+### 2. 今日待办专注视图（收集箱 · 周期重复 · 番茄钟提示音与休息 · 一键结束今日）
 
 ![今日待办浅色模式](docs/screenshots/today-focus-light.png)
 
 <details>
-<summary>点击查看深色模式（Dark Theme）预览</summary>
+<summary>点击查看深色模式（Dark Theme）与 Cmd+K 全局命令面板预览</summary>
 
 ![今日待办深色模式](docs/screenshots/today-focus-dark.png)
+
+![Cmd+K 全局命令面板与行内快录解析](docs/screenshots/cmdk-palette-light.png)
 
 </details>
 
@@ -55,10 +57,13 @@
 3. **双原生 UI 入口（无需修改客户端 / 无需开启调试端口）**
    - **左侧边栏全屏工作台（`global` 入口 →「项目管理」）**：宽屏多项目管理界面，适合多周甘特图排期与多列看板。
    - **右侧「概览 → 插件」辅助面板（`aux_pane` 入口 →「项目甘特图」）**：在对话右侧实时查看和拖动甘特图，随时将任务一键发送给当前对话 Agent。
-4. **内置「今日待办 (Today)」专注执行视图**
-   - 自动跨全部项目（或单项目内）聚合**已逾期、今日排期、进行中/评审中**任务，支持回车极速添加与从待办池一键拉入今日。
-   - 内置**番茄钟 / 正计时**专注计时器（全屏工作台与右侧辅助面板跨端同步）、预计耗时与今日累计专注统计。
-   - 提供**「结束今日 (Finish Day)」**一键复盘与顺延工作流：将未完成任务顺延到明天（保留多天甘特图原有排期）或移回待办池。
+4. **个人工作台核心效率套件（收集箱 · 今日待办 · 周期重复 · `Cmd+K` 键盘流）**
+   - **内置「收集箱 · 日常 (`INB`)」**：随手记录个人杂事与灵感，无需强绑代码项目；随时可在任务抽屉一键转入任意具体项目并自动重新编号。
+   - **自动聚合今日聚焦 & 行内快录语法**：跨全部项目与收集箱自动聚合**已逾期、今日排期、进行中/评审中**任务，输入框直接支持 `准备汇报 !高 45m #科研 @每周` 等实时语法解析预览。
+   - **周期重复任务（Recurring Tasks）**：支持**每天 / 工作日 / 每周 / 每月 / 完成后 N 天**重复，勾选完成后幂等生成下一期任务并重置子任务。
+   - **番茄钟提示音 & 休息倒计时**：支持番茄钟 25m / 正计时 / 5m 休息模式（休息不计入工作时长），倒计时结束自动播放柔和 Web Audio 提示音（可一键静音）。
+   - **`Cmd+K` 全局命令面板与快捷键**：支持跨项目模糊搜任务、一键速记到收集箱、切换视图与启停计时；单键快捷键支持 `T`（今日）/ `I`（收集箱）/ `G`（甘特）/ `B`（看板）/ `L`（清单）/ `N`（新建）/ `Space`（计时）/ `?`（速查）。
+   - **「结束今日 (Finish Day)」一键复盘**：汇总今日完成与专注时长，将未完成任务顺延到明天（保留多天甘特图原有排期）或移回待办池。
 5. **Kaneo 风格极简甘特图与看板交互**
    - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
    - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
@@ -130,8 +135,8 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 | `board_list_projects` | 列出项目、工作区绑定与进度统计 |
 | `board_create_project` | 新建项目并可选绑定 `workspace_path` |
 | `board_list_tasks` | 按项目、工作区、状态、优先级、关键词或 `today_only` 查询任务 |
-| `board_create_task` | 创建任务并设置甘特图起止日期、今日标记、预估耗时、标签、子任务与依赖 |
-| `board_update_task` | 按 `task_id` 或任务编号（如 `BICV-1`）更新状态、今日标记、耗时或排期 |
+| `board_create_task` | 创建任务（支持 `project_id="inbox"` 写入收集箱），可设置起止日期、今日标记、预估耗时、周期重复 `recurrence`、标签、子任务与依赖 |
+| `board_update_task` | 按 `task_id` 或任务编号更新状态、周期重复、耗时、排期，或通过 `project_id` 跨项目转移任务 |
 | `board_delete_task` | 删除指定任务 |
 | `board_finish_day` | 结束今日工作流：停止计时器并将未完成任务一键顺延到明天或退回待办池 |
 | `board_export_project` | 导出为 JSON 或含 Mermaid 甘特图的 Markdown |
@@ -175,7 +180,7 @@ agy-board/
 │   ├── store.py                # SQLite 本地持久化、今日待办/计时、Swarm 同步与导入导出
 │   └── mcp_server.py           # 零依赖 stdio JSON-RPC 2.0 MCP Server + MCP Apps 托管
 ├── ui/
-│   ├── src/                    # TypeScript 源码（今日待办、甘特图、看板、清单、Swarm、抽屉、弹窗、双入口）
+│   ├── src/                    # TypeScript 源码（今日待办、收集箱、Cmd+K 命令面板、快录解析、甘特图、看板、Swarm、双入口）
 │   ├── build.mjs               # esbuild 单文件 HTML 构建脚本
 │   └── dist/                   # 预构建单文件 MCP App (workspace.html / auxpane.html)
 ├── rules/AGENTS.md             # Antigravity & Swarm 自动协作规则

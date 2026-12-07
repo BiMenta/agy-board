@@ -143,7 +143,9 @@ def build_review_data(
             resolved_pid = matched["id"]
 
     scoped_projects = (
-        [p for p in all_projects if p["id"] == resolved_pid] if resolved_pid else all_projects
+        [p for p in all_projects if p["id"] == resolved_pid]
+        if resolved_pid
+        else [p for p in all_projects if not p.get("archived")]
     )
     scope_name = scoped_projects[0]["name"] if resolved_pid and scoped_projects else "全部项目"
     tasks = store.list_tasks(project_id=resolved_pid or ALL_PROJECTS_ID)

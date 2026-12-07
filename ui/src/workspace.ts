@@ -6,15 +6,19 @@ import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS } from "./icons.js";
 import { renderListView } from "./list.js";
-import { openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openBackupModal, openImportExportModal, openNewTaskModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openMorningBriefModal } from "./morning.js";
 import { parseQuickInput } from "./quickparse.js";
 import { renderReviewView } from "./review.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import { classifyTodayTasks, openFinishDayModal, renderTodayView } from "./today.js";
 import type {
+  BackupState,
   ConversationItem,
+  MorningBriefData,
   Project,
+  QuickFilterPreset,
   ReviewRange,
   ReviewReportData,
   Snapshot,
@@ -44,6 +48,8 @@ let barStyle: "kaneo" | "status" = "kaneo";
 let windowStart = "";
 let searchQuery = "";
 let priorityFilter: TaskPriority | "" = "";
+let quickFilter: QuickFilterPreset = "";
+let archivedSectionOpen = false;
 let didInitialScroll = false;
 let activeDrawerClose: (() => void) | null = null;
 let openDrawerTaskId: string | null = null;
@@ -102,8 +108,29 @@ const actions = createBoardActions({
 function filteredTasks(): Task[] {
   if (!snap) return [];
   const q = searchQuery.trim().toLowerCase();
+  const weekCutoff = addDays(snap.today, 7);
   return snap.tasks.filter((t) => {
     if (priorityFilter && t.priority !== priorityFilter) return false;
+    if (quickFilter === "high" && t.priority !== "urgent" && t.priority !== "high") return false;
+    if (quickFilter === "due_week") {
+      if (t.status === "done" || !t.due_date || t.due_date > weekCutoff) return false;
+    }
+    if (quickFilter === "agent") {
+      const isAgent = Boolean(
+        t.linked_swarm_id ||
+          t.linked_conversation_id ||
+          /agent|swarm|worker|bot/i.test(t.assignee || "")
+      );
+      if (!isAgent) return false;
+    }
+    if (quickFilter === "mine") {
+      const isAgent = Boolean(
+        t.linked_swarm_id ||
+          t.linked_conversation_id ||
+          /agent|swarm|worker|bot/i.test(t.assignee || "")
+      );
+      if (t.status === "done" || isAgent) return false;
+    }
     if (q) {
       const hit =
         t.title.toLowerCase().includes(q) ||
@@ -172,18 +199,22 @@ async function savePrefs(patch: Record<string, unknown>): Promise<void> {
 
 function renderSidebarProjects(): string {
   if (!snap) return "";
-  const agyProjects = snap.projects.filter((p) => p.source === "antigravity");
-  const manualProjects = snap.projects.filter((p) => p.source === "manual");
+  const agyProjects = snap.projects.filter((p) => p.source === "antigravity" && !p.archived);
+  const manualProjects = snap.projects.filter((p) => p.source === "manual" && !p.archived);
+  const archivedProjects = snap.projects.filter((p) => p.archived && p.id !== INBOX_PROJECT_ID);
+  const viewingArchived = archivedProjects.some((p) => p.id === snap?.active_project_id);
+  const showArchivedList = archivedSectionOpen || viewingArchived;
 
   const renderProjBtn = (p: Project) => {
     const isAct = p.id === snap?.active_project_id;
     const tipParts = [p.workspace_path || "无绑定目录"];
     if (p.conversation_count) tipParts.push(`${p.conversation_count} 个会话`);
+    if (p.archived) tipParts.push("已归档");
     if (!p.exists_on_disk) tipParts.push("目录未挂载");
-    return `<button type="button" class="sb-item ${isAct ? "is-active" : ""}" data-select-proj="${escapeHtml(p.id)}" title="${escapeHtml(tipParts.join(" · "))}">
-      ${p.is_active_agy ? `<span class="live-dot" title="当前 Antigravity 活跃项目"></span>` : `<span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>`}
+    return `<button type="button" class="sb-item ${isAct ? "is-active" : ""} ${p.archived ? "is-archived" : ""}" data-select-proj="${escapeHtml(p.id)}" title="${escapeHtml(tipParts.join(" · "))}">
+      ${p.is_active_agy && !p.archived ? `<span class="live-dot" title="当前 Antigravity 活跃项目"></span>` : `<span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>`}
       <span class="sb-item-name">${escapeHtml(p.name)}</span>
-      ${p.active_swarm_count ? `<span class="swarm-badge" title="${p.active_swarm_count} 个运行中 Swarm">Swarm</span>` : ""}
+      ${p.active_swarm_count && !p.archived ? `<span class="swarm-badge" title="${p.active_swarm_count} 个运行中 Swarm">Swarm</span>` : ""}
       ${!p.exists_on_disk ? `<span class="offline-tag">离线</span>` : ""}
       <span class="sb-item-count">${p.stats.done}/${p.stats.total}</span>
     </button>`;
@@ -230,6 +261,17 @@ function renderSidebarProjects(): string {
     html += manualProjects.map(renderProjBtn).join("");
   }
 
+  if (archivedProjects.length) {
+    html += `<button type="button" class="sb-archive-toggle" id="kw-toggle-archived">
+      ${showArchivedList ? ICONS.chevDown : ICONS.chevRight}
+      ${ICONS.archive}
+      <span>已归档项目 (${archivedProjects.length})</span>
+    </button>`;
+    if (showArchivedList) {
+      html += archivedProjects.map(renderProjBtn).join("");
+    }
+  }
+
   return html;
 }
 
@@ -268,6 +310,80 @@ function openDrawerFor(taskId: string): void {
       if (next) {
         applySnapshot(next, true);
         showToast("已删除任务");
+      }
+    },
+    onSyncTodoFile: async (tid) => {
+      const next = await callAppTool<Snapshot>("board_app_sync_todo_file", {
+        task_id: tid,
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        return next.todo_sync_result || null;
+      }
+      return null;
+    },
+  });
+}
+
+function openMorningBriefForWorkspace(): void {
+  if (!snap) return;
+  const scopeId = tabScope === "today" ? ALL_PROJECTS_ID : snap.active_project_id;
+  openMorningBriefModal(document.body, {
+    app,
+    onFetch: async () => {
+      return await callAppTool<MorningBriefData>("board_app_morning_brief", {
+        project_id: scopeId,
+        top_n: 3,
+      });
+    },
+    onApply: async (taskIds) => {
+      const next = await callAppTool<Snapshot>("board_app_morning_brief", {
+        project_id: scopeId,
+        apply_task_ids: taskIds,
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        const cnt = next.morning_apply_result?.applied ?? taskIds.length;
+        showToast(`已采纳 ${cnt} 项任务排入今日待办`);
+      }
+    },
+    onOpenTask: async (taskId, taskPid) => {
+      if (snap?.tasks.some((t) => t.id === taskId)) {
+        openDrawerFor(taskId);
+        return;
+      }
+      didInitialScroll = false;
+      await savePrefs({ active_project_id: taskPid });
+      await refresh(taskPid);
+      openDrawerFor(taskId);
+    },
+  });
+}
+
+function openBackupModalForWorkspace(): void {
+  openBackupModal(document.body, {
+    onFetch: async () => await callAppTool<BackupState>("board_app_backup", { action: "list" }),
+    onCreate: async () => await callAppTool<BackupState>("board_app_backup", { action: "create" }),
+    onConfigure: async (cfg) =>
+      await callAppTool<BackupState>("board_app_backup", {
+        action: "configure",
+        auto_enabled: cfg.auto_enabled,
+        keep_days: cfg.keep_days,
+        custom_dir: cfg.custom_dir,
+      }),
+    onRestore: async (backupPath) => {
+      const next = await callAppTool<Snapshot>("board_app_backup", {
+        action: "restore",
+        backup_path: backupPath,
+        return_project_id: ALL_PROJECTS_ID,
+      });
+      if (next) {
+        didInitialScroll = false;
+        applySnapshot(next, false);
+        const r = next.restore_result;
+        showToast(r ? `已恢复 ${r.projects} 个项目、${r.tasks} 项任务（已留存恢复前快照）` : "备份恢复成功");
       }
     },
   });
@@ -395,6 +511,7 @@ function renderAll(): void {
         <div class="sb-scroll">${renderSidebarProjects()}</div>
 
         <div class="sb-footer">
+          <button type="button" class="sb-item" id="kw-backup-btn">${ICONS.database}<span class="sb-item-name">备份与同步</span></button>
           <button type="button" class="sb-item" id="kw-ie-btn">${ICONS.download}<span class="sb-item-name">导入 / 导出</span></button>
         </div>
       </aside>
@@ -421,7 +538,13 @@ function renderAll(): void {
                     }</span></span>`
                   : ""
               }
-              ${!allMode && proj?.is_active_agy ? `<span class="meta-chip" style="color:var(--k-ok)">● 当前活跃</span>` : ""}
+              ${!allMode && proj?.is_active_agy && !proj?.archived ? `<span class="meta-chip" style="color:var(--k-ok)">● 当前活跃</span>` : ""}
+              ${
+                !allMode && proj?.archived
+                  ? `<span class="meta-chip" style="color:var(--k-warn)">已归档</span>
+                     <button type="button" class="btn btn-sm" id="kw-unarchive-proj" style="height:22px;font-size:11px">${ICONS.archive}<span>恢复活跃</span></button>`
+                  : ""
+              }
             </div>
 
             <div class="topbar-right">
@@ -498,6 +621,33 @@ function renderAll(): void {
             </div>
           </div>
 
+          ${
+            tabScope === "tasks" || tabScope === "backlog"
+              ? `<div class="quick-filter-bar" role="group" aria-label="快捷筛选">
+                  <span class="qf-label">${ICONS.filter}<span>快捷视图</span></span>
+                  ${(
+                    [
+                      ["", "全部"],
+                      ["high", "高优 / 紧急"],
+                      ["due_week", "7天内到期"],
+                      ["agent", "Agent / Swarm"],
+                      ["mine", "个人待办"],
+                    ] as [QuickFilterPreset, string][]
+                  )
+                    .map(
+                      ([val, lbl]) =>
+                        `<button type="button" class="qf-pill ${quickFilter === val ? "is-active" : ""}" data-qf="${val}">${lbl}</button>`
+                    )
+                    .join("")}
+                  ${
+                    quickFilter || priorityFilter || searchQuery.trim()
+                      ? `<button type="button" class="btn btn-ghost btn-sm" id="kw-clear-filters" style="margin-left:auto;height:22px;font-size:11px">重置筛选</button>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+
           <main id="kw-content" style="flex:1;min-height:0;display:flex;flex-direction:column"></main>
         </div>
       </div>
@@ -562,6 +712,39 @@ function renderAll(): void {
     });
   });
 
+  root.querySelector("#kw-toggle-archived")?.addEventListener("click", () => {
+    archivedSectionOpen = !archivedSectionOpen;
+    renderAll();
+  });
+
+  root.querySelector("#kw-unarchive-proj")?.addEventListener("click", async () => {
+    if (!proj) return;
+    const next = await callAppTool<Snapshot>("board_app_save_project", {
+      action: "unarchive",
+      project_id: proj.id,
+    });
+    if (next) {
+      applySnapshot(next, true);
+      showToast(`已恢复项目「${proj.name}」为活跃状态`);
+    }
+  });
+
+  root.querySelector("#kw-backup-btn")?.addEventListener("click", () => openBackupModalForWorkspace());
+
+  root.querySelectorAll<HTMLButtonElement>("[data-qf]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      quickFilter = (btn.dataset.qf || "") as QuickFilterPreset;
+      renderAll();
+    });
+  });
+
+  root.querySelector("#kw-clear-filters")?.addEventListener("click", () => {
+    quickFilter = "";
+    priorityFilter = "";
+    searchQuery = "";
+    renderAll();
+  });
+
   root.querySelector("#kw-sync-agy")?.addEventListener("click", async (e) => {
     e.stopPropagation();
     const next = await callAppTool<Snapshot>("board_app_sync_agy", { project_id: snap?.active_project_id });
@@ -593,7 +776,15 @@ function renderAll(): void {
         const next = await callAppTool<Snapshot>("board_app_save_project", payload);
         if (next) {
           applySnapshot(next, true);
-          showToast(payload.action === "delete" ? "项目已删除" : "项目设置已更新");
+          const msg =
+            payload.action === "delete"
+              ? "项目已删除"
+              : payload.action === "archive"
+                ? "项目已归档，可在侧栏「已归档项目」随时查看或恢复"
+                : payload.action === "unarchive"
+                  ? "项目已恢复活跃"
+                  : "项目设置已更新";
+          showToast(msg);
         }
       },
     });
@@ -634,8 +825,8 @@ function renderAll(): void {
     if (!snap) return;
     openNewTaskModal(document.body, {
       today: snap.today,
-      projects: allMode ? snap.projects : undefined,
-      defaultProjectId: proj?.id || snap.projects[0]?.id,
+      projects: allMode ? snap.projects.filter((p) => !p.archived) : undefined,
+      defaultProjectId: proj?.id || snap.projects.find((p) => !p.archived)?.id || snap.projects[0]?.id,
       defaultStatus: defaultStatus || (tabScope === "backlog" ? "backlog" : "todo"),
       scheduleByDefault: viewMode === "gantt" && tabScope === "tasks",
       onCreate: async (payload) => {
@@ -692,8 +883,8 @@ function renderContentOnly(): void {
   const openCreateModal = (defaultStatus?: TaskStatus) => {
     openNewTaskModal(document.body, {
       today: snap!.today,
-      projects: allMode ? snap!.projects : undefined,
-      defaultProjectId: proj?.id || snap!.projects[0]?.id,
+      projects: allMode ? snap!.projects.filter((p) => !p.archived) : undefined,
+      defaultProjectId: proj?.id || snap!.projects.find((p) => !p.archived)?.id || snap!.projects[0]?.id,
       defaultStatus: defaultStatus || "todo",
       scheduleByDefault: viewMode === "gantt",
       onCreate: async (payload) => {
@@ -761,6 +952,7 @@ function renderContentOnly(): void {
       onCycleEstimate: actions.cycleEstimate,
       onFinishDay: actions.finishDay,
       onOpenTask: openDrawerFor,
+      onOpenMorningBrief: openMorningBriefForWorkspace,
     });
     return;
   }
@@ -1055,6 +1247,8 @@ function openWorkspaceCommandPalette(): void {
         onConfirm: actions.finishDay,
       });
     },
+    onOpenMorningBrief: () => openMorningBriefForWorkspace(),
+    onOpenBackup: () => openBackupModalForWorkspace(),
     onOpenImportExport: () => {
       root.querySelector<HTMLButtonElement>("#kw-ie-btn")?.click();
     },
@@ -1083,6 +1277,9 @@ window.addEventListener("keydown", (e) => {
   } else if (key === "t") {
     e.preventDefault();
     root.querySelector<HTMLButtonElement>("#kw-open-today-all")?.click();
+  } else if (key === "m") {
+    e.preventDefault();
+    openMorningBriefForWorkspace();
   } else if (key === "i") {
     e.preventDefault();
     root.querySelector<HTMLButtonElement>("#kw-open-inbox")?.click();

@@ -102,6 +102,24 @@ TASK_SCHEMA_PROPS: dict[str, Any] = {
         "items": {"type": "string"},
         "description": "关联工作区文件绝对路径列表",
     },
+    "external_links": {
+        "type": "array",
+        "items": {
+            "oneOf": [
+                {"type": "string"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "url": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["pr", "issue", "doc", "commit", "link"]},
+                    },
+                    "required": ["url"],
+                },
+            ]
+        },
+        "description": "关联外部链接列表（PR / Issue / 在线文档 / Commit）",
+    },
 }
 
 TOOLS: list[dict[str, Any]] = [
@@ -346,6 +364,73 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
+    {
+        "name": "board_morning_brief",
+        "description": "生成今日晨间规划（Morning Brief）：结合逾期任务、今日截止、进行中任务、72h 内甘特图里程碑与绑定 Git 仓库未提交改动，自动推荐 Top 3 优先事项并输出可直接执行的 Agent 晨间规划指令；传入 apply_task_ids 可一键采纳排入今日。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "可选：项目 ID、Key、名称或 '__all__'"},
+                "workspace_path": {"type": "string", "description": "可选：当前工作区路径"},
+                "top_n": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "推荐优先事项数量（默认 3）"},
+                "apply_task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：将指定的任务 ID 或 task_key 一键采纳排入今日待办",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "board_archive_project",
+        "description": "归档或取消归档指定项目。归档后项目不会出现在全局今日/总览统计中，可随时在侧栏「已归档项目」中查看或恢复（内置收集箱不可归档）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1, "description": "项目 ID、Key 或名称"},
+                "archived": {"type": "boolean", "default": True, "description": "true 为归档，false 为恢复活跃"},
+            },
+            "required": ["project_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "board_backup",
+        "description": "管理本地 SQLite 自动滚动备份与自定义同步目录（如 iCloud Drive / 私有 Git 目录）：支持查看快照列表、立即备份、配置保留天数与同步目录、以及安全恢复（恢复前自动生成防误操作快照）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "create", "configure", "restore"],
+                    "default": "list",
+                    "description": "操作类型：list / create / configure / restore",
+                },
+                "custom_dir": {"type": "string", "description": "自定义同步备份目录（如 ~/Library/Mobile Documents/com~apple~CloudDocs/AgyBoardBackups），传空字符串可取消"},
+                "keep_days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "本地滚动快照保留天数（默认 14）"},
+                "auto_enabled": {"type": "boolean", "description": "是否启用每日自动滚动备份"},
+                "backup_path": {"type": "string", "description": "restore 操作要恢复的 .db 或 .json 备份文件绝对路径"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "board_sync_todo_file",
+        "description": "按需将指定任务的完成状态显式回写到绑定的工作区 Markdown 源文件（精确切换对应 `- [ ]` / `- [x]` 复选框，不静默自动改动代码仓）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "minLength": 1, "description": "任务 ID 或编号（如 BICV-1）"},
+            },
+            "required": ["task_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
     # ----------------- App-only tools (hidden from model) -----------------
     {
         "name": "board_app_bootstrap",
@@ -432,11 +517,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "board_app_save_project",
-        "description": "App-only: create, update, or delete a project.",
+        "description": "App-only: create, update, archive, unarchive, or delete a project.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["create", "update", "delete"]},
+                "action": {"type": "string", "enum": ["create", "update", "delete", "archive", "unarchive"]},
                 "project_id": {"type": "string"},
                 "name": {"type": "string"},
                 "key": {"type": "string"},
@@ -605,6 +690,53 @@ TOOLS: list[dict[str, Any]] = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "board_app_morning_brief",
+        "description": "App-only: fetch Morning Brief recommendations or adopt selected tasks into Today.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "top_n": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3},
+                "apply_task_ids": {"type": "array", "items": {"type": "string"}},
+                "return_project_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "board_app_backup",
+        "description": "App-only: list, create, configure, or restore local/synced backups.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "create", "configure", "restore"]},
+                "custom_dir": {"type": "string"},
+                "keep_days": {"type": "integer", "minimum": 1, "maximum": 90},
+                "auto_enabled": {"type": "boolean"},
+                "backup_path": {"type": "string"},
+                "return_project_id": {"type": "string"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "board_app_sync_todo_file",
+        "description": "App-only: explicitly write back a task checkbox state to its bound Markdown TODO file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "minLength": 1},
+                "return_project_id": {"type": "string"},
+            },
+            "required": ["task_id"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 _STDOUT_LOCK = threading.Lock()
@@ -721,6 +853,35 @@ def _format_summary(name: str, data: dict[str, Any]) -> str:
         )
     if name == "board_generate_report":
         return str(data.get("markdown_report") or "")
+    if name == "board_morning_brief":
+        s = data.get("summary") or {}
+        recs = data.get("recommended") or []
+        lines = [
+            f"晨间规划 ({data.get('today', '')} · {data.get('scope_name', '')})："
+            f"逾期 {s.get('overdue', 0)}、今日 {s.get('today_active', 0)}、72h内到期 {s.get('upcoming_72h', 0)}、未提交仓库 {s.get('dirty_repo_count', 0)}。"
+        ]
+        for idx, item in enumerate(recs, start=1):
+            lines.append(f"{idx}. {item['task_key']} {item['title']}（{'、'.join(item.get('reasons') or [])}）")
+        applied = data.get("apply_result")
+        if applied:
+            lines.append(f"已采纳 {applied.get('applied', 0)} 项排入今日待办。")
+        return "\n".join(lines)
+    if name == "board_archive_project":
+        p = data.get("project") or {}
+        verb = "已归档" if p.get("archived") else "已恢复活跃"
+        return f"{verb}项目「{p.get('name', '')} ({p.get('key', '')})」。"
+    if name == "board_backup":
+        if data.get("restored"):
+            return f"已从 {data.get('source', '')} 恢复备份（{data.get('projects', 0)} 个项目，{data.get('tasks', 0)} 项任务），恢复前已保存安全快照。"
+        if data.get("created"):
+            extra = f"，已同步至 {data['custom_latest_path']}" if data.get("custom_latest_path") else ""
+            return f"已创建本地备份 `{data.get('filename', '')}`{extra}。"
+        bks = data.get("backups") or []
+        return f"当前共有 {len(bks)} 份备份快照（自动每日备份：{'开启' if data.get('auto_backup_enabled') else '关闭'}，保留 {data.get('backup_keep_days', 14)} 天）。"
+    if name == "board_sync_todo_file":
+        if data.get("already_synced"):
+            return f"`{data.get('relative_file', '')}:{data.get('line_no', '')}` 复选框状态已一致，无需改动。"
+        return f"已同步 {data.get('task_key', '')} 至 `{data.get('relative_file', '')}:{data.get('line_no', '')}`：{data.get('new_line', '')}"
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -807,6 +968,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             subtasks=args.get("subtasks"),
             blocked_by=args.get("blocked_by"),
             linked_files=args.get("linked_files"),
+            external_links=args.get("external_links"),
             planned_today=args.get("planned_today"),
             estimate_minutes=args.get("estimate_minutes"),
             spent_seconds=args.get("spent_seconds"),
@@ -840,6 +1002,46 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             include_sessions=bool(args.get("include_sessions", True)),
             include_in_progress=bool(args.get("include_in_progress", True)),
         )
+    if name == "board_morning_brief":
+        apply_ids = args.get("apply_task_ids")
+        apply_res = None
+        if isinstance(apply_ids, list) and apply_ids:
+            apply_res = store.apply_morning_plan(apply_ids, project_id=args.get("project_id"))
+        brief = store.get_morning_brief(
+            project_id=args.get("project_id"),
+            workspace_path=args.get("workspace_path"),
+            top_n=int(args.get("top_n") or 3),
+        )
+        if apply_res is not None:
+            brief["apply_result"] = apply_res
+        return brief
+    if name == "board_archive_project":
+        proj = store.archive_project(
+            str(args["project_id"]),
+            archived=bool(args.get("archived", True)),
+        )
+        return {"project": proj}
+    if name == "board_backup":
+        action = str(args.get("action") or "list").strip().lower()
+        if action == "list":
+            return store.list_backups()
+        if action == "create":
+            return store.create_backup(
+                reason="manual",
+                custom_dir=args.get("custom_dir"),
+                keep_days=args.get("keep_days"),
+            )
+        if action == "configure":
+            return store.configure_backup(
+                auto_enabled=args.get("auto_enabled"),
+                keep_days=args.get("keep_days"),
+                custom_dir=args.get("custom_dir"),
+            )
+        if action == "restore":
+            return store.restore_backup(str(args.get("backup_path") or ""))
+        raise ValueError(f"Unsupported backup action: {action}")
+    if name == "board_sync_todo_file":
+        return store.sync_task_to_source_markdown(str(args["task_id"]))
 
     # ---------------- App-only handlers ----------------
     if name == "board_app_bootstrap":
@@ -915,6 +1117,12 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
         if action == "delete":
             store.delete_project(str(args["project_id"]))
             return store.get_snapshot()
+        if action in {"archive", "unarchive"}:
+            proj = store.archive_project(str(args["project_id"]), archived=(action == "archive"))
+            next_pid = None if action == "archive" else proj["id"]
+            snap = store.get_snapshot(project_id=next_pid)
+            snap["saved_project"] = proj
+            return snap
         raise ValueError(f"Unsupported project action: {action}")
     if name == "board_app_save_task":
         tid = args.get("task_id")
@@ -943,6 +1151,7 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
                 subtasks=args.get("subtasks"),
                 blocked_by=args.get("blocked_by"),
                 linked_files=args.get("linked_files"),
+                external_links=args.get("external_links"),
                 planned_today=args.get("planned_today"),
                 estimate_minutes=args.get("estimate_minutes"),
                 spent_seconds=args.get("spent_seconds"),
@@ -1015,6 +1224,48 @@ def _call_tool(store: KaneoStore, name: str, args: dict[str, Any]) -> dict[str, 
             include_sessions=bool(args.get("include_sessions", True)),
             include_in_progress=bool(args.get("include_in_progress", True)),
         )
+    if name == "board_app_morning_brief":
+        apply_ids = args.get("apply_task_ids")
+        if isinstance(apply_ids, list) and apply_ids:
+            res = store.apply_morning_plan(apply_ids, project_id=args.get("project_id"))
+            ret_pid = args.get("return_project_id") or args.get("project_id")
+            snap = store.get_snapshot(project_id=ret_pid)
+            snap["morning_apply_result"] = res
+            return snap
+        return store.get_morning_brief(
+            project_id=args.get("project_id"),
+            top_n=int(args.get("top_n") or 3),
+        )
+    if name == "board_app_backup":
+        action = str(args["action"]).strip().lower()
+        if action == "list":
+            return store.list_backups()
+        if action == "create":
+            created = store.create_backup(
+                reason="manual",
+                custom_dir=args.get("custom_dir"),
+                keep_days=args.get("keep_days"),
+            )
+            state = store.list_backups()
+            state["backup_result"] = created
+            return state
+        if action == "configure":
+            return store.configure_backup(
+                auto_enabled=args.get("auto_enabled"),
+                keep_days=args.get("keep_days"),
+                custom_dir=args.get("custom_dir"),
+            )
+        if action == "restore":
+            restored = store.restore_backup(str(args.get("backup_path") or ""))
+            snap = store.get_snapshot(project_id=args.get("return_project_id"))
+            snap["restore_result"] = restored
+            return snap
+        raise ValueError(f"Unsupported backup action: {action}")
+    if name == "board_app_sync_todo_file":
+        res = store.sync_task_to_source_markdown(str(args["task_id"]))
+        snap = store.get_snapshot(project_id=args.get("return_project_id"))
+        snap["todo_sync_result"] = res
+        return snap
 
     raise LookupError(f"Unknown tool: {name}")
 

@@ -1,6 +1,6 @@
 import { ICONS } from "./icons.js";
-import type { Project, ScannedTodo, TaskPriority, TaskStatus, WorkspaceScanResult } from "./types.js";
-import { ALL_STATUSES, PRIORITY_META, PROJECT_COLORS, STATUS_META } from "./types.js";
+import type { BackupState, Project, ScannedTodo, TaskPriority, TaskStatus, WorkspaceScanResult } from "./types.js";
+import { ALL_STATUSES, INBOX_PROJECT_ID, PRIORITY_META, PROJECT_COLORS, STATUS_META } from "./types.js";
 import { addDays, copyText, downloadTextFile, escapeHtml, showToast } from "./utils.js";
 
 export function openProjectModal(
@@ -9,7 +9,7 @@ export function openProjectModal(
     project?: Project | null;
     defaultWorkspacePath?: string;
     onSave: (payload: {
-      action: "create" | "update" | "delete";
+      action: "create" | "update" | "delete" | "archive" | "unarchive";
       project_id?: string;
       name?: string;
       key?: string;
@@ -79,11 +79,12 @@ export function openProjectModal(
             <textarea class="textarea" id="pm-desc" placeholder="记录项目背景、阶段目标...">${escapeHtml(editing?.description || "")}</textarea>
           </div>
         </div>
-        <div class="modal-foot" style="justify-content:space-between">
-          <div>
+        <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
             ${
-              editing
-                ? `<button type="button" class="btn btn-danger" id="pm-del">${ICONS.trash}<span>${confirmDel ? "确认删除该项目及全部任务？" : "删除项目"}</span></button>`
+              editing && editing.id !== INBOX_PROJECT_ID
+                ? `<button type="button" class="btn" id="pm-archive" title="${editing.archived ? "恢复为活跃项目" : "归档后不再计入全局今日与总览"}">${ICONS.archive}<span>${editing.archived ? "恢复活跃" : "归档项目"}</span></button>
+                   <button type="button" class="btn btn-danger" id="pm-del">${ICONS.trash}<span>${confirmDel ? "确认删除该项目及全部任务？" : "删除项目"}</span></button>`
                 : ""
             }
           </div>
@@ -103,6 +104,15 @@ export function openProjectModal(
         backdrop.querySelectorAll(".color-swatch").forEach((el) => el.classList.remove("is-selected"));
         btn.classList.add("is-selected");
       });
+    });
+
+    backdrop.querySelector("#pm-archive")?.addEventListener("click", async () => {
+      if (!editing) return;
+      await opts.onSave({
+        action: editing.archived ? "unarchive" : "archive",
+        project_id: editing.id,
+      });
+      close();
     });
 
     backdrop.querySelector("#pm-del")?.addEventListener("click", async () => {
@@ -614,4 +624,235 @@ export function openImportExportModal(
   host.append(backdrop);
   render();
   void refreshExport();
+}
+
+function fmtBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function openBackupModal(
+  host: HTMLElement,
+  opts: {
+    onFetch: () => Promise<BackupState | null>;
+    onCreate: () => Promise<BackupState | null>;
+    onConfigure: (cfg: { auto_enabled: boolean; keep_days: number; custom_dir: string }) => Promise<BackupState | null>;
+    onRestore: (backupPath: string) => Promise<void>;
+  }
+): void {
+  const existing = host.querySelector(".backup-backdrop");
+  if (existing) existing.remove();
+
+  let loading = true;
+  let busy = false;
+  let state: BackupState | null = null;
+  let errorMsg = "";
+  let confirmPath = "";
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop backup-backdrop";
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const render = () => {
+    const kindLabels: Record<string, string> = {
+      auto: "自动快照",
+      manual: "手动备份",
+      "pre-restore": "恢复前保护",
+      sync: "同步目录",
+    };
+
+    backdrop.innerHTML = `
+      <div class="modal" style="width:min(580px,96vw)" role="dialog" aria-label="数据备份与同步">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:7px">
+            ${ICONS.database}
+            <span>本地自动备份与同步目录</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-icon" id="bk-close">${ICONS.close}</button>
+        </div>
+
+        <div class="modal-body" style="gap:12px">
+          ${
+            loading
+              ? `<div style="padding:32px;text-align:center;color:var(--k-muted)">正在读取本地备份快照...</div>`
+              : errorMsg
+                ? `<div style="color:var(--k-danger);font-size:12.5px">${escapeHtml(errorMsg)}</div>`
+                : state
+                  ? `
+                    <div class="backup-cfg-card">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:550;cursor:pointer">
+                          <input type="checkbox" id="bk-auto" ${state.auto_backup_enabled ? "checked" : ""} />
+                          <span>启用每日自动滚动备份 (SQLite)</span>
+                        </label>
+                        <div style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--k-muted)">
+                          <span>保留</span>
+                          <input type="number" class="input" id="bk-keep" min="1" max="90" value="${state.backup_keep_days}" style="width:62px;height:26px;text-align:center" />
+                          <span>天</span>
+                        </div>
+                      </div>
+                      <div style="font-size:11px;color:var(--k-muted);margin-top:2px">
+                        本地快照目录：<code>${escapeHtml(state.backups_dir)}</code>${
+                          state.last_auto_backup_date ? ` · 最近自动备份 ${escapeHtml(state.last_auto_backup_date)}` : ""
+                        }
+                      </div>
+
+                      <div class="field" style="margin-top:8px">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                          <label for="bk-sync-dir" style="margin:0">自定义同步目录（可选，如 iCloud Drive 或私有 Git 文件夹）</label>
+                          <button type="button" class="btn btn-ghost btn-sm" id="bk-fill-icloud" style="height:22px;font-size:11px">填入 iCloud 目录</button>
+                        </div>
+                        <div style="display:flex;gap:6px">
+                          <input class="input" id="bk-sync-dir" value="${escapeHtml(state.backup_sync_dir)}" placeholder="留空仅本地备份；填写后自动同步 agy-board-latest.json" />
+                          <button type="button" class="btn btn-sm" id="bk-save-cfg" ${busy ? "disabled" : ""}>保存配置</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <div style="display:flex;align-items:center;justify-content:space-between">
+                        <label style="margin:0">历史快照 (${state.backups.length})</label>
+                        <span style="font-size:11px;color:var(--k-muted)">恢复任意快照前会自动留存一份防误操作快照</span>
+                      </div>
+                      <div class="backup-list">
+                        ${
+                          state.backups.length
+                            ? state.backups
+                                .map((b) => {
+                                  const isConfirm = confirmPath === b.path;
+                                  return `<div class="backup-row">
+                                    <div class="backup-row-main">
+                                      <div class="backup-row-top">
+                                        <span class="backup-kind-tag is-${escapeHtml(b.kind)}">${escapeHtml(kindLabels[b.kind] || b.kind)}</span>
+                                        <span class="backup-filename" title="${escapeHtml(b.path)}">${escapeHtml(b.filename)}</span>
+                                      </div>
+                                      <div class="backup-row-meta">
+                                        <span>${escapeHtml(fmtBytes(b.size_bytes))}</span>
+                                        <span>· ${escapeHtml(b.modified_at.replace("T", " ").replace("+00:00", " UTC"))}</span>
+                                        <span>· ${b.format === "sqlite" ? "SQLite" : "JSON"}</span>
+                                      </div>
+                                    </div>
+                                    <button type="button" class="btn btn-sm ${isConfirm ? "btn-danger" : ""}" data-bk-restore="${escapeHtml(b.path)}" ${busy ? "disabled" : ""}>
+                                      ${isConfirm ? "确认恢复?" : "恢复"}
+                                    </button>
+                                  </div>`;
+                                })
+                                .join("")
+                            : `<div style="padding:18px;text-align:center;color:var(--k-muted);font-size:12px">暂无快照，点击下方「立即备份」生成首份快照。</div>`
+                        }
+                      </div>
+                    </div>
+                  `
+                  : ""
+          }
+        </div>
+
+        <div class="modal-foot" style="justify-content:space-between">
+          <button type="button" class="btn" id="bk-cancel">关闭</button>
+          <button type="button" class="btn btn-primary" id="bk-create" ${busy || loading ? "disabled" : ""}>
+            ${ICONS.database}<span>${busy ? "处理中..." : "立即创建快照"}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    backdrop.querySelector("#bk-close")?.addEventListener("click", close);
+    backdrop.querySelector("#bk-cancel")?.addEventListener("click", close);
+
+    backdrop.querySelector("#bk-fill-icloud")?.addEventListener("click", () => {
+      const inp = backdrop.querySelector<HTMLInputElement>("#bk-sync-dir");
+      if (inp && state?.icloud_suggested_dir) {
+        inp.value = state.icloud_suggested_dir;
+        inp.focus();
+      }
+    });
+
+    backdrop.querySelector("#bk-save-cfg")?.addEventListener("click", async () => {
+      if (busy) return;
+      const auto_enabled = backdrop.querySelector<HTMLInputElement>("#bk-auto")?.checked ?? true;
+      const keep_days = Math.max(1, Math.min(90, parseInt(backdrop.querySelector<HTMLInputElement>("#bk-keep")?.value || "14", 10) || 14));
+      const custom_dir = backdrop.querySelector<HTMLInputElement>("#bk-sync-dir")?.value.trim() || "";
+      busy = true;
+      render();
+      try {
+        const next = await opts.onConfigure({ auto_enabled, keep_days, custom_dir });
+        if (next) state = next;
+        showToast("备份配置已保存");
+      } catch (err) {
+        showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+
+    backdrop.querySelector("#bk-create")?.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      render();
+      try {
+        const next = await opts.onCreate();
+        if (next) {
+          state = next;
+          const errNote = next.backup_result?.custom_sync_error ? `（同步目录警告：${next.backup_result.custom_sync_error}）` : "";
+          const syncNote = next.backup_result?.custom_latest_path ? "，并已镜像到同步目录" : "";
+          showToast(`已创建快照 ${next.backup_result?.filename || ""}${syncNote}${errNote}`);
+        }
+      } catch (err) {
+        showToast(`创建备份失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-bk-restore]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const bp = btn.dataset.bkRestore || "";
+        if (!bp || busy) return;
+        if (confirmPath !== bp) {
+          confirmPath = bp;
+          render();
+          return;
+        }
+        busy = true;
+        render();
+        try {
+          await opts.onRestore(bp);
+          close();
+        } catch (err) {
+          busy = false;
+          confirmPath = "";
+          showToast(`恢复失败：${err instanceof Error ? err.message : String(err)}`);
+          render();
+        }
+      });
+    });
+  };
+
+  host.append(backdrop);
+  render();
+  void opts
+    .onFetch()
+    .then((res) => {
+      loading = false;
+      state = res;
+      render();
+    })
+    .catch((err) => {
+      loading = false;
+      errorMsg = err instanceof Error ? err.message : String(err);
+      render();
+    });
 }

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-import calendar
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -15,6 +14,28 @@ from typing import Any, Iterator
 import uuid
 
 from server.agy_sync import discover_agy_projects, load_agy_activity, scan_workspace_folders
+from server.backup import (
+    configure_backup,
+    create_backup,
+    list_backups,
+    maybe_auto_daily_backup,
+    restore_backup,
+    sync_task_to_source_markdown,
+)
+from server.daily import (
+    RECURRENCE_AFTER_RE,
+    _compute_next_recurrence_date,
+    _normalize_recurrence,
+    apply_morning_plan,
+    build_morning_brief,
+    classify_today_task,
+    commit_running_timer,
+    finish_day as _finish_day_impl,
+    is_task_for_today_or_overdue,
+    postpone_overdue_to_today as _postpone_overdue_impl,
+    toggle_focus_timer as _toggle_focus_timer_impl,
+)
+from server.exporter import export_data as _export_data_impl, import_data as _import_data_impl
 from server.review import build_review_data
 from server.swarm_sync import discover_swarms
 
@@ -25,7 +46,7 @@ INBOX_ALIASES = {"proj_inbox", "inbox", "inb", "收集箱", "日常", "收集箱
 
 VALID_STATUSES = ("backlog", "todo", "in_progress", "in_review", "done")
 VALID_PRIORITIES = ("urgent", "high", "medium", "low", "none")
-RECURRENCE_AFTER_RE = re.compile(r"^after:(\d{1,3})d$")
+VALID_EXTERNAL_LINK_KINDS = ("pr", "issue", "doc", "commit", "link")
 
 STATUS_LABELS_ZH = {
     "backlog": "待办池",
@@ -67,55 +88,7 @@ AUTO_PROJECT_COLORS = [
 ]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _normalize_recurrence(raw: Any) -> str:
-    if raw is None:
-        return ""
-    s = str(raw).strip().lower()
-    if not s or s in {"none", "off", "null"}:
-        return ""
-    if s in {"daily", "weekdays", "weekly", "monthly"}:
-        return s
-    m = RECURRENCE_AFTER_RE.match(s)
-    if m:
-        days = int(m.group(1))
-        if 1 <= days <= 365:
-            return f"after:{days}d"
-    raise ValueError(
-        f"Invalid recurrence {raw!r}. Expected '', 'daily', 'weekdays', 'weekly', 'monthly', or 'after:Nd'."
-    )
-
-
-def _compute_next_recurrence_date(recurrence: str, base_iso: str | None, today_iso: str) -> str:
-    today_dt = date.fromisoformat(today_iso)
-    base_dt = date.fromisoformat(base_iso) if base_iso else today_dt
-
-    if recurrence == "daily":
-        return (max(today_dt, base_dt) + timedelta(days=1)).isoformat()
-    if recurrence == "weekdays":
-        cand = max(today_dt, base_dt) + timedelta(days=1)
-        while cand.weekday() >= 5:
-            cand += timedelta(days=1)
-        return cand.isoformat()
-    if recurrence == "weekly":
-        cand = base_dt + timedelta(days=7)
-        while cand <= today_dt:
-            cand += timedelta(days=7)
-        return cand.isoformat()
-    if recurrence == "monthly":
-        cand = base_dt
-        while True:
-            year = cand.year + (1 if cand.month == 12 else 0)
-            month = 1 if cand.month == 12 else cand.month + 1
-            last_day = calendar.monthrange(year, month)[1]
-            cand = date(year, month, min(base_dt.day, last_day))
-            if cand > today_dt:
-                return cand.isoformat()
-    m = RECURRENCE_AFTER_RE.match(recurrence)
-    if m:
-        return (today_dt + timedelta(days=int(m.group(1)))).isoformat()
-    return (today_dt + timedelta(days=1)).isoformat()
+UNSAFE_URL_SCHEME_RE = re.compile(r"^\s*(?:javascript|data|vbscript):", re.IGNORECASE)
 
 
 def _now_iso() -> str:
@@ -235,6 +208,78 @@ def _normalize_str_list(raw: Any, max_len: int = 260) -> list[str]:
     return out
 
 
+def _infer_link_kind(url: str) -> str:
+    low = url.lower()
+    if "/pull/" in low or "/merge_requests/" in low:
+        return "pr"
+    if "/issues/" in low or "/issue/" in low:
+        return "issue"
+    if "/commit/" in low or "/commits/" in low:
+        return "commit"
+    if any(k in low for k in ("notion.", "feishu.", "larkoffice.", "docs.google.", "yuque.", "confluence", "/wiki", ".md")):
+        return "doc"
+    return "link"
+
+
+def _normalize_external_links(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("external_links must be a list.")
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            url = item.strip()
+            title = ""
+            kind = ""
+        elif isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            title = str(item.get("title") or "").strip()
+            kind = str(item.get("kind") or "").strip().lower()
+        else:
+            continue
+        if not url or UNSAFE_URL_SCHEME_RE.match(url):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        if kind not in VALID_EXTERNAL_LINK_KINDS:
+            kind = _infer_link_kind(url)
+        if not title:
+            title = re.sub(r"^https?://", "", url).rstrip("/")[:80] or url[:80]
+        out.append({"title": title[:120], "url": url[:600], "kind": kind})
+        if len(out) >= 24:
+            break
+    return out
+
+
+def _normalize_source_todo(raw: Any) -> dict[str, Any] | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    file_path = str(raw.get("file") or raw.get("source_file") or "").strip()
+    if not file_path:
+        return None
+    rel_file = str(raw.get("relative_file") or Path(file_path).name).strip()
+    try:
+        line_no = max(0, int(raw.get("line_no") or 0))
+    except (TypeError, ValueError):
+        line_no = 0
+    return {
+        "file": _normalize_path(file_path),
+        "relative_file": rel_file[:260],
+        "line_no": line_no,
+        "last_synced_at": str(raw.get("last_synced_at") or "").strip()[:40],
+    }
+
+
 class KaneoStore:
     """Thread-safe local SQLite store with native Antigravity project synchronization."""
 
@@ -264,6 +309,7 @@ class KaneoStore:
             self.sync_antigravity_projects()
         if seed_demo:
             self._seed_if_empty()
+        maybe_auto_daily_backup(self)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -294,6 +340,7 @@ class KaneoStore:
                     agy_project_id TEXT NOT NULL DEFAULT '',
                     source TEXT NOT NULL DEFAULT 'manual',
                     color TEXT NOT NULL DEFAULT '#18181b',
+                    archived INTEGER NOT NULL DEFAULT 0,
                     next_task_number INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -315,6 +362,8 @@ class KaneoStore:
                     subtasks_json TEXT NOT NULL DEFAULT '[]',
                     blocked_by_json TEXT NOT NULL DEFAULT '[]',
                     linked_files_json TEXT NOT NULL DEFAULT '[]',
+                    external_links_json TEXT NOT NULL DEFAULT '[]',
+                    source_todo_json TEXT NOT NULL DEFAULT '',
                     linked_conversation_id TEXT NOT NULL DEFAULT '',
                     linked_swarm_id TEXT NOT NULL DEFAULT '',
                     linked_workstream_id TEXT NOT NULL DEFAULT '',
@@ -347,8 +396,14 @@ class KaneoStore:
                 conn.execute("ALTER TABLE projects ADD COLUMN agy_project_id TEXT NOT NULL DEFAULT ''")
             if "source" not in proj_cols:
                 conn.execute("ALTER TABLE projects ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+            if "archived" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
 
             task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "external_links_json" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN external_links_json TEXT NOT NULL DEFAULT '[]'")
+            if "source_todo_json" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN source_todo_json TEXT NOT NULL DEFAULT ''")
             if "linked_conversation_id" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN linked_conversation_id TEXT NOT NULL DEFAULT ''")
             if "linked_swarm_id" not in task_cols:
@@ -603,6 +658,7 @@ class KaneoStore:
             "agy_project_id": agy_id,
             "source": row["source"] or "manual",
             "color": row["color"],
+            "archived": bool(row["archived"]) if "archived" in row.keys() else False,
             "next_task_number": row["next_task_number"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -635,6 +691,12 @@ class KaneoStore:
             "subtasks": json.loads(row["subtasks_json"] or "[]"),
             "blocked_by": json.loads(row["blocked_by_json"] or "[]"),
             "linked_files": json.loads(row["linked_files_json"] or "[]"),
+            "external_links": json.loads(row["external_links_json"] or "[]")
+            if "external_links_json" in row.keys()
+            else [],
+            "source_todo": _normalize_source_todo(row["source_todo_json"])
+            if "source_todo_json" in row.keys() and row["source_todo_json"]
+            else None,
             "linked_conversation_id": row["linked_conversation_id"] or "",
             "linked_swarm_id": row["linked_swarm_id"] or "",
             "linked_workstream_id": row["linked_workstream_id"] or "",
@@ -670,6 +732,11 @@ class KaneoStore:
             "break_minutes": 5,
             "daily_capacity_minutes": 360,
             "timer_sound": True,
+            "auto_backup_enabled": True,
+            "backup_keep_days": 14,
+            "backup_sync_dir": "",
+            "last_auto_backup_date": "",
+            "saved_filters": [],
         }
         with self._lock, self._connect() as conn:
             for row in conn.execute("SELECT key, value_json FROM preferences"):
@@ -722,6 +789,7 @@ class KaneoStore:
         workspace_path: str | None = None,
         *,
         refresh_agy: bool = False,
+        include_archived: bool = True,
     ) -> list[dict[str, Any]]:
         if refresh_agy and self.sync_agy:
             self.sync_antigravity_projects()
@@ -743,21 +811,14 @@ class KaneoStore:
             )
             for r in rows
         ]
+        if not include_archived:
+            projects = [p for p in projects if not p.get("archived")]
 
         if norm_wp:
             for p in projects:
                 p["matches_workspace"] = any(
                     self._workspace_matches(path, norm_wp) for path in p.get("workspace_paths") or []
                 )
-        projects.sort(
-            key=lambda p: (
-                0 if p.get("matches_workspace") else 1,
-                0 if p.get("is_active_agy") else 1,
-                0 if p.get("source") == "antigravity" else 1,
-                "" if not p.get("last_active_at") else "0",
-                # Reverse string sort via negative timestamp fallback below
-            )
-        )
         # Secondary sort: latest Antigravity activity or project update first
         projects.sort(
             key=lambda p: p.get("last_active_at") or p.get("updated_at") or "",
@@ -765,6 +826,7 @@ class KaneoStore:
         )
         projects.sort(
             key=lambda p: (
+                1 if p.get("archived") else 0,
                 0 if p.get("matches_workspace") else 1,
                 0 if p.get("is_active_agy") else 1,
                 0 if p.get("source") == "antigravity" else (2 if p.get("source") == "inbox" else 1),
@@ -962,6 +1024,23 @@ class KaneoStore:
             stats_map = self._project_stats_map(conn)
         return self._row_to_project(updated, stats_map.get(project_id))
 
+    def archive_project(self, project_id: str, archived: bool = True) -> dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project not found: {project_id}")
+        if proj["id"] == INBOX_PROJECT_ID:
+            raise ValueError("内置收集箱不可归档。")
+        now = _now_iso()
+        flag = 1 if archived else 0
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE projects SET archived = ?, updated_at = ? WHERE id = ?",
+                (flag, now, proj["id"]),
+            )
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (proj["id"],)).fetchone()
+            stats_map = self._project_stats_map(conn)
+        return self._row_to_project(row, stats_map.get(proj["id"]))
+
     def delete_project(self, project_id: str) -> dict[str, Any]:
         if project_id == INBOX_PROJECT_ID:
             raise ValueError("内置收集箱不可删除。")
@@ -999,8 +1078,9 @@ class KaneoStore:
                 return created["id"]
 
         projects = self.list_projects()
+        active_projects = [p for p in projects if not p.get("archived")] or projects
         if prefer_active_agy:
-            active_agy = next((p for p in projects if p.get("is_active_agy")), None)
+            active_agy = next((p for p in active_projects if p.get("is_active_agy")), None)
             if active_agy:
                 return active_agy["id"]
 
@@ -1008,13 +1088,15 @@ class KaneoStore:
         pref_pid = prefs.get("active_project_id")
         if pref_pid == ALL_PROJECTS_ID:
             return ALL_PROJECTS_ID
-        if pref_pid and self.get_project(pref_pid):
-            return pref_pid
+        if pref_pid:
+            pref_proj = self.get_project(pref_pid)
+            if pref_proj and not pref_proj.get("archived"):
+                return pref_proj["id"]
 
-        active_agy = next((p for p in projects if p.get("is_active_agy")), None)
+        active_agy = next((p for p in active_projects if p.get("is_active_agy")), None)
         if active_agy:
             return active_agy["id"]
-        return projects[0]["id"] if projects else None
+        return active_projects[0]["id"] if active_projects else None
 
     # ------------------------------------------------------------------
     # Tasks
@@ -1031,6 +1113,7 @@ class KaneoStore:
         scheduled_only: bool = False,
         include_backlog: bool = True,
         today_only: bool = False,
+        include_archived: bool = False,
     ) -> list[dict[str, Any]]:
         resolved_pid: str | None = None
         if project_id == ALL_PROJECTS_ID:
@@ -1065,10 +1148,12 @@ class KaneoStore:
         sql += " ORDER BY position ASC, created_at ASC"
 
         with self._lock, self._connect() as conn:
-            proj_rows = conn.execute("SELECT id, name, key, color FROM projects").fetchall()
+            proj_rows = conn.execute("SELECT id, name, key, color, archived FROM projects").fetchall()
             proj_meta = {r["id"]: dict(r) for r in proj_rows}
             rows = conn.execute(sql, params).fetchall()
         tasks = [self._row_to_task(r, proj_meta.get(r["project_id"])) for r in rows]
+        if not resolved_pid and not include_archived:
+            tasks = [t for t in tasks if not (proj_meta.get(t["project_id"]) or {}).get("archived")]
 
         if label:
             needle = label.strip().lower()
@@ -1092,44 +1177,11 @@ class KaneoStore:
 
     @staticmethod
     def _classify_today_task(task: dict[str, Any], today_iso: str) -> str:
-        """Classify a task relative to today: 'overdue' | 'today' | 'done_today' | 'candidate' | 'done_other'."""
-        st = task.get("status") or "todo"
-        due = task.get("due_date")
-        start = task.get("start_date")
-        planned = task.get("planned_today")
-        completed_at = str(task.get("completed_at") or "")
-        updated_at = str(task.get("updated_at") or "")
-
-        if st == "done":
-            if (
-                completed_at[:10] == today_iso
-                or planned == today_iso
-                or (due == today_iso and updated_at[:10] == today_iso)
-            ):
-                return "done_today"
-            return "done_other"
-
-        # Explicitly deferred to a future date (e.g. via "Push to Tomorrow" or "Finish Day")
-        if planned and planned > today_iso:
-            return "candidate"
-
-        if st != "backlog" and due and due < today_iso:
-            return "overdue"
-
-        if (
-            planned == today_iso
-            or st in ("in_progress", "in_review")
-            or due == today_iso
-            or (start and due and start <= today_iso <= due)
-            or (start == today_iso and not due)
-        ):
-            return "today"
-
-        return "candidate"
+        return classify_today_task(task, today_iso)
 
     @classmethod
     def _is_task_for_today_or_overdue(cls, task: dict[str, Any], today_iso: str) -> bool:
-        return cls._classify_today_task(task, today_iso) in ("overdue", "today")
+        return is_task_for_today_or_overdue(task, today_iso)
 
     def get_task(self, task_id_or_key: str) -> dict[str, Any] | None:
         needle = task_id_or_key.strip()
@@ -1163,6 +1215,8 @@ class KaneoStore:
         subtasks: list[Any] | None = None,
         blocked_by: list[str] | None = None,
         linked_files: list[str] | None = None,
+        external_links: list[Any] | None = None,
+        source_todo: dict[str, Any] | None = None,
         linked_conversation_id: str = "",
         linked_swarm_id: str = "",
         linked_workstream_id: str = "",
@@ -1207,6 +1261,8 @@ class KaneoStore:
         norm_subtasks = _normalize_subtasks(subtasks)
         norm_blocked = _normalize_str_list(blocked_by, max_len=64)
         norm_files = _normalize_str_list(linked_files, max_len=400)
+        norm_ext_links = _normalize_external_links(external_links)
+        norm_src_todo = _normalize_source_todo(source_todo)
         now = _now_iso()
         tid = f"task_{uuid.uuid4().hex[:10]}"
 
@@ -1235,11 +1291,12 @@ class KaneoStore:
                     id, project_id, number, task_key, title, description,
                     status, priority, start_date, due_date, assignee,
                     labels_json, subtasks_json, blocked_by_json, linked_files_json,
+                    external_links_json, source_todo_json,
                     linked_conversation_id, linked_swarm_id, linked_workstream_id,
                     planned_today, estimate_minutes, spent_seconds, completed_at,
                     recurrence, recurrence_parent_id,
                     position, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -1257,6 +1314,8 @@ class KaneoStore:
                     json.dumps(norm_subtasks, ensure_ascii=False),
                     json.dumps(norm_blocked, ensure_ascii=False),
                     json.dumps(norm_files, ensure_ascii=False),
+                    json.dumps(norm_ext_links, ensure_ascii=False),
+                    json.dumps(norm_src_todo, ensure_ascii=False) if norm_src_todo else "",
                     (linked_conversation_id or "").strip()[:120],
                     (linked_swarm_id or "").strip()[:120],
                     (linked_workstream_id or "").strip()[:120],
@@ -1334,6 +1393,14 @@ class KaneoStore:
         if "linked_files" in patch and patch["linked_files"] is not None:
             linked_files = _normalize_str_list(patch["linked_files"], max_len=400)
 
+        external_links = existing.get("external_links") or []
+        if "external_links" in patch and patch["external_links"] is not None:
+            external_links = _normalize_external_links(patch["external_links"])
+
+        source_todo = existing.get("source_todo")
+        if "source_todo" in patch:
+            source_todo = _normalize_source_todo(patch["source_todo"])
+
         position = existing["position"]
         if "position" in patch and patch["position"] is not None:
             position = float(patch["position"])
@@ -1409,7 +1476,8 @@ class KaneoStore:
                     title = ?, description = ?, status = ?, priority = ?,
                     start_date = ?, due_date = ?, assignee = ?,
                     labels_json = ?, subtasks_json = ?, blocked_by_json = ?,
-                    linked_files_json = ?, planned_today = ?, estimate_minutes = ?,
+                    linked_files_json = ?, external_links_json = ?, source_todo_json = ?,
+                    planned_today = ?, estimate_minutes = ?,
                     spent_seconds = ?, completed_at = ?, recurrence = ?,
                     position = ?, updated_at = ?
                 WHERE id = ?
@@ -1429,6 +1497,8 @@ class KaneoStore:
                     json.dumps(subtasks, ensure_ascii=False),
                     json.dumps(blocked_by, ensure_ascii=False),
                     json.dumps(linked_files, ensure_ascii=False),
+                    json.dumps(external_links, ensure_ascii=False),
+                    json.dumps(source_todo, ensure_ascii=False) if source_todo else "",
                     planned_today,
                     estimate_minutes,
                     spent_seconds,
@@ -1471,6 +1541,7 @@ class KaneoStore:
                 labels=labels,
                 subtasks=reset_subs,
                 linked_files=linked_files,
+                external_links=external_links,
                 estimate_minutes=estimate_minutes,
                 recurrence=recurrence,
                 recurrence_parent_id=existing["id"],
@@ -1492,60 +1563,10 @@ class KaneoStore:
         return {"deleted": True, "task_id": existing["id"], "task_key": existing["task_key"]}
 
     # ------------------------------------------------------------------
-    # Today Focus Timer & Daily Workflow (Finish Day / Postpone Overdue)
+    # Today Focus Timer, Morning Brief, Backup & Daily Workflow (Delegated)
     # ------------------------------------------------------------------
     def _commit_running_timer(self, *, now_dt: datetime | None = None) -> tuple[dict[str, Any] | None, int]:
-        """Stop any running focus timer and persist elapsed seconds to the task and daily log."""
-        now_utc = now_dt or datetime.now(timezone.utc).replace(microsecond=0)
-        prefs = self.get_preferences()
-        timer = prefs.get("active_timer")
-        if not isinstance(timer, dict):
-            return (None, 0)
-        if timer.get("mode") == "break" or not timer.get("task_id"):
-            self.set_preferences({"active_timer": None})
-            return (None, 0)
-
-        tid = str(timer["task_id"])
-        elapsed = 0
-        started_raw = str(timer.get("started_at") or "")
-        if started_raw:
-            try:
-                started_dt = datetime.fromisoformat(started_raw)
-                if started_dt.tzinfo is None:
-                    started_dt = started_dt.replace(tzinfo=timezone.utc)
-                elapsed = max(0, int((now_utc - started_dt).total_seconds()))
-                # Cap runaway overnight idle timers at 12 hours to protect stats
-                elapsed = min(elapsed, 12 * 3600)
-            except ValueError:
-                elapsed = 0
-
-        today_iso = date.today().isoformat()
-        daily = dict(prefs.get("focus_daily") or {}) if isinstance(prefs.get("focus_daily"), dict) else {}
-        if elapsed > 0:
-            daily[today_iso] = int(daily.get(today_iso) or 0) + elapsed
-            # Prune daily focus records older than 30 days
-            cutoff = (date.today() - timedelta(days=30)).isoformat()
-            daily = {k: int(v) for k, v in daily.items() if isinstance(k, str) and k >= cutoff}
-
-        updated_task: dict[str, Any] | None = None
-        now_iso = now_utc.isoformat()
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
-            if row is not None:
-                new_spent = int(row["spent_seconds"] or 0) + elapsed
-                conn.execute(
-                    "UPDATE tasks SET spent_seconds = ?, updated_at = ? WHERE id = ?",
-                    (new_spent, now_iso, tid),
-                )
-                prow = conn.execute(
-                    "SELECT id, name, key, color FROM projects WHERE id = ?", (row["project_id"],)
-                ).fetchone()
-                row2 = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
-                if row2 is not None:
-                    updated_task = self._row_to_task(row2, dict(prow) if prow else None)
-
-        self.set_preferences({"active_timer": None, "focus_daily": daily})
-        return (updated_task, elapsed)
+        return commit_running_timer(self, now_dt=now_dt)
 
     def toggle_focus_timer(
         self,
@@ -1555,102 +1576,12 @@ class KaneoStore:
         mode: str | None = None,
         pomodoro_minutes: int | None = None,
     ) -> dict[str, Any]:
-        act = (action or "").strip().lower()
-        if act not in {"start", "stop"}:
-            raise ValueError("Timer action must be 'start' or 'stop'.")
-
-        with self._lock:
-            if act == "stop":
-                stopped_task, elapsed = self._commit_running_timer()
-                return {
-                    "action": "stop",
-                    "elapsed_seconds": elapsed,
-                    "task": stopped_task,
-                    "active_timer": None,
-                }
-
-            timer_mode = mode if mode in {"pomodoro", "stopwatch", "break"} else "pomodoro"
-            if timer_mode == "break":
-                prev_task, prev_elapsed = self._commit_running_timer()
-                prefs = self.get_preferences()
-                brk_min = (
-                    max(1, min(int(pomodoro_minutes), 60))
-                    if pomodoro_minutes is not None
-                    else int(prefs.get("break_minutes") or 5)
-                )
-                active_timer = {
-                    "task_id": "",
-                    "task_key": "",
-                    "started_at": _now_iso(),
-                    "mode": "break",
-                    "pomodoro_minutes": brk_min,
-                }
-                self.set_preferences({"active_timer": active_timer, "break_minutes": brk_min})
-                return {
-                    "action": "start",
-                    "task": None,
-                    "previous_task": prev_task,
-                    "previous_elapsed_seconds": prev_elapsed,
-                    "active_timer": active_timer,
-                }
-
-            if not task_id:
-                raise ValueError("task_id is required to start timer.")
-            target = self.get_task(task_id)
-            if not target:
-                raise ValueError(f"Task not found: {task_id}")
-
-            # Stop existing timer first (even if same task, to restart cleanly)
-            prev_task, prev_elapsed = self._commit_running_timer()
-
-            prefs = self.get_preferences()
-            pomo_min = (
-                max(5, min(int(pomodoro_minutes), 120))
-                if pomodoro_minutes is not None
-                else int(prefs.get("pomodoro_minutes") or 25)
-            )
-            today_iso = date.today().isoformat()
-
-            # Promote todo/backlog to in_progress & pin into today when focus starts
-            patch: dict[str, Any] = {}
-            if target["status"] in ("todo", "backlog"):
-                patch["status"] = "in_progress"
-            if not self._is_task_for_today_or_overdue(target, today_iso):
-                patch["planned_today"] = today_iso
-            if patch:
-                target = self.update_task(target["id"], patch)
-
-            active_timer = {
-                "task_id": target["id"],
-                "task_key": target["task_key"],
-                "started_at": _now_iso(),
-                "mode": timer_mode,
-                "pomodoro_minutes": pomo_min,
-            }
-            self.set_preferences({"active_timer": active_timer, "pomodoro_minutes": pomo_min})
-            return {
-                "action": "start",
-                "task": target,
-                "previous_task": prev_task,
-                "previous_elapsed_seconds": prev_elapsed,
-                "active_timer": active_timer,
-            }
+        return _toggle_focus_timer_impl(
+            self, action, task_id, mode=mode, pomodoro_minutes=pomodoro_minutes
+        )
 
     def postpone_overdue_to_today(self, project_id: str | None = None) -> dict[str, Any]:
-        today_iso = date.today().isoformat()
-        tasks = self.list_tasks(project_id=project_id or ALL_PROJECTS_ID)
-        overdue = [t for t in tasks if self._classify_today_task(t, today_iso) == "overdue"]
-        moved: list[dict[str, Any]] = []
-        for t in overdue:
-            s_date = t["start_date"]
-            if s_date and s_date > today_iso:
-                s_date = today_iso
-            updated = self.update_task(
-                t["id"],
-                {"start_date": s_date, "due_date": today_iso, "planned_today": today_iso},
-            )
-            moved.append(updated)
-        return {"moved": len(moved), "today": today_iso, "tasks": moved}
+        return _postpone_overdue_impl(self, project_id=project_id)
 
     def finish_day(
         self,
@@ -1659,71 +1590,55 @@ class KaneoStore:
         task_ids: list[str] | None = None,
         project_id: str | None = None,
     ) -> dict[str, Any]:
-        act = (action or "postpone_tomorrow").strip().lower()
-        if act not in {"postpone_tomorrow", "move_to_backlog"}:
-            raise ValueError("finish_day action must be 'postpone_tomorrow' or 'move_to_backlog'.")
+        return _finish_day_impl(self, action=action, task_ids=task_ids, project_id=project_id)
 
-        today = date.today()
-        today_iso = today.isoformat()
-        tomorrow_iso = (today + timedelta(days=1)).isoformat()
+    def get_morning_brief(
+        self,
+        *,
+        project_id: str | None = None,
+        workspace_path: str | None = None,
+        top_n: int = 3,
+    ) -> dict[str, Any]:
+        return build_morning_brief(
+            self, project_id=project_id, workspace_path=workspace_path, top_n=top_n
+        )
 
-        # Commit any active focus timer first
-        self._commit_running_timer()
+    def apply_morning_plan(
+        self,
+        task_ids: list[str],
+        *,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        return apply_morning_plan(self, task_ids, project_id=project_id)
 
-        scope_pid = project_id or ALL_PROJECTS_ID
-        all_scoped = self.list_tasks(project_id=scope_pid)
-        done_today_count = sum(1 for t in all_scoped if self._classify_today_task(t, today_iso) == "done_today")
+    def create_backup(
+        self,
+        *,
+        reason: str = "manual",
+        custom_dir: str | None = None,
+        keep_days: int | None = None,
+    ) -> dict[str, Any]:
+        return create_backup(self, reason=reason, custom_dir=custom_dir, keep_days=keep_days)
 
-        if task_ids is not None:
-            id_set = {str(x).strip() for x in task_ids if str(x).strip()}
-            targets = [
-                t
-                for t in all_scoped
-                if (t["id"] in id_set or t["task_key"].upper() in {x.upper() for x in id_set})
-                and t["status"] != "done"
-            ]
-        else:
-            targets = [t for t in all_scoped if self._is_task_for_today_or_overdue(t, today_iso)]
+    def list_backups(self) -> dict[str, Any]:
+        return list_backups(self)
 
-        moved: list[dict[str, Any]] = []
-        for t in targets:
-            if act == "postpone_tomorrow":
-                new_start = t["start_date"]
-                new_due = t["due_date"]
-                if new_due and new_due <= today_iso:
-                    new_due = tomorrow_iso
-                if new_start and new_due and new_start > new_due:
-                    new_start = new_due
-                elif new_start == today_iso and not new_due:
-                    new_start = tomorrow_iso
-                new_status = "todo" if t["status"] == "in_progress" else t["status"]
-                patch = {
-                    "planned_today": tomorrow_iso,
-                    "start_date": new_start,
-                    "due_date": new_due,
-                    "status": new_status,
-                }
-            else:
-                patch = {
-                    "planned_today": None,
-                    "status": "backlog",
-                }
-                if t["start_date"] and t["due_date"] and t["start_date"] <= today_iso and t["due_date"] <= today_iso:
-                    patch["start_date"] = None
-                    patch["due_date"] = None
-            moved.append(self.update_task(t["id"], patch))
+    def configure_backup(
+        self,
+        *,
+        auto_enabled: bool | None = None,
+        keep_days: int | None = None,
+        custom_dir: str | None = None,
+    ) -> dict[str, Any]:
+        return configure_backup(
+            self, auto_enabled=auto_enabled, keep_days=keep_days, custom_dir=custom_dir
+        )
 
-        prefs = self.get_preferences()
-        daily = prefs.get("focus_daily") if isinstance(prefs.get("focus_daily"), dict) else {}
-        focus_today = int((daily or {}).get(today_iso) or 0)
-        return {
-            "action": act,
-            "moved": len(moved),
-            "tomorrow": tomorrow_iso,
-            "done_today": done_today_count,
-            "focus_seconds_today": focus_today,
-            "tasks": moved,
-        }
+    def restore_backup(self, backup_path: str) -> dict[str, Any]:
+        return restore_backup(self, backup_path)
+
+    def sync_task_to_source_markdown(self, task_id_or_key: str) -> dict[str, Any]:
+        return sync_task_to_source_markdown(self, task_id_or_key)
 
     def get_review_report(
         self,
@@ -1861,6 +1776,11 @@ class KaneoStore:
             rel_file = str(item.get("relative_file") or "").strip()
             line_no = item.get("line_no")
             desc = f"来源：`{rel_file}:{line_no}`" if rel_file and line_no else ""
+            src_todo = (
+                {"file": src_file, "relative_file": rel_file or Path(src_file).name, "line_no": int(line_no or 0)}
+                if src_file
+                else None
+            )
             task = self.create_task(
                 project_id=proj["id"],
                 title=title,
@@ -1870,6 +1790,7 @@ class KaneoStore:
                 start_date=s_date,
                 due_date=d_date,
                 linked_files=[src_file] if src_file else [],
+                source_todo=src_todo,
             )
             created.append(task)
         return {"imported": len(created), "skipped": skipped, "tasks": created}
@@ -2202,12 +2123,13 @@ class KaneoStore:
             for lbl in t["labels"]:
                 seen_labels.setdefault(lbl["name"].lower(), lbl)
 
+        active_projects_for_stats = [p for p in projects if not p.get("archived")]
         total_stats = {
-            "total": sum(p["stats"]["total"] for p in projects),
-            "done": sum(p["stats"]["done"] for p in projects),
-            "in_progress": sum(p["stats"]["in_progress"] for p in projects),
-            "scheduled": sum(p["stats"]["scheduled"] for p in projects),
-            "backlog": sum(p["stats"]["backlog"] for p in projects),
+            "total": sum(p["stats"]["total"] for p in active_projects_for_stats),
+            "done": sum(p["stats"]["done"] for p in active_projects_for_stats),
+            "in_progress": sum(p["stats"]["in_progress"] for p in active_projects_for_stats),
+            "scheduled": sum(p["stats"]["scheduled"] for p in active_projects_for_stats),
+            "backlog": sum(p["stats"]["backlog"] for p in active_projects_for_stats),
         }
 
         today_iso = date.today().isoformat()
@@ -2236,6 +2158,7 @@ class KaneoStore:
             "agy_project_id": "",
             "source": "inbox",
             "color": "#6366f1",
+            "archived": False,
             "next_task_number": 1,
             "created_at": "",
             "updated_at": "",
@@ -2289,84 +2212,10 @@ class KaneoStore:
         }
 
     # ------------------------------------------------------------------
-    # Export & Import (JSON and Markdown)
+    # Export & Import (Delegated to server.exporter)
     # ------------------------------------------------------------------
     def export_data(self, fmt: str = "json", project_id: str | None = None) -> dict[str, Any]:
-        fmt_clean = (fmt or "json").strip().lower()
-        if fmt_clean not in {"json", "markdown", "md"}:
-            raise ValueError("format must be 'json' or 'markdown'.")
-        if project_id and project_id != ALL_PROJECTS_ID:
-            proj = self.get_project(project_id)
-            if not proj:
-                raise ValueError(f"Project not found: {project_id}")
-            projects = [proj]
-        else:
-            projects = self.list_projects()
-
-        bundle_projects = [{**p, "tasks": self.list_tasks(project_id=p["id"])} for p in projects]
-
-        if fmt_clean == "json":
-            payload = {
-                "schema": "agy-board/v1",
-                "exported_at": _now_iso(),
-                "projects": bundle_projects,
-            }
-            return {
-                "format": "json",
-                "filename": f"{projects[0]['key'].lower() if len(projects) == 1 else 'kaneo-board'}-export.json",
-                "content": json.dumps(payload, indent=2, ensure_ascii=False),
-            }
-
-        lines: list[str] = []
-        for p in bundle_projects:
-            lines.append(f"# {p['name']} ({p['key']})")
-            if p["workspace_path"]:
-                lines.append(f"- 工作区：`{p['workspace_path']}`")
-            if p["description"]:
-                lines.append(f"- 描述：{p['description']}")
-            lines.append("")
-
-            scheduled = [t for t in p["tasks"] if t["start_date"] or t["due_date"]]
-            if scheduled:
-                lines.append("## 甘特图 (Mermaid)")
-                lines.append("```mermaid")
-                lines.append("gantt")
-                lines.append(f"    title {p['name']}")
-                lines.append("    dateFormat YYYY-MM-DD")
-                for st in VALID_STATUSES:
-                    st_tasks = [t for t in scheduled if t["status"] == st]
-                    if not st_tasks:
-                        continue
-                    lines.append(f"    section {STATUS_LABELS_ZH[st]}")
-                    for t in st_tasks:
-                        s = t["start_date"] or t["due_date"]
-                        e = t["due_date"] or t["start_date"]
-                        safe_title = t["title"].replace(":", " -")
-                        tag = "done, " if t["status"] == "done" else ("active, " if t["status"] == "in_progress" else "")
-                        if s == e:
-                            lines.append(f"    {safe_title} :{tag}{t['task_key']}, {s}, 1d")
-                        else:
-                            lines.append(f"    {safe_title} :{tag}{t['task_key']}, {s}, {e}")
-                lines.append("```")
-                lines.append("")
-
-            lines.append("## 任务清单")
-            lines.append("| 编号 | 标题 | 状态 | 优先级 | 开始日期 | 截止日期 | 负责人 | 标签 |")
-            lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
-            for t in p["tasks"]:
-                lbls = ", ".join(l["name"] for l in t["labels"])
-                lines.append(
-                    f"| {t['task_key']} | {t['title'].replace('|', '/')} | {STATUS_LABELS_ZH.get(t['status'], t['status'])} "
-                    f"| {PRIORITY_LABELS_ZH.get(t['priority'], t['priority'])} | {t['start_date'] or '-'} "
-                    f"| {t['due_date'] or '-'} | {t['assignee'] or '-'} | {lbls or '-'} |"
-                )
-            lines.append("")
-
-        return {
-            "format": "markdown",
-            "filename": f"{projects[0]['key'].lower() if len(projects) == 1 else 'kaneo-board'}-export.md",
-            "content": "\n".join(lines).strip() + "\n",
-        }
+        return _export_data_impl(self, fmt=fmt, project_id=project_id)
 
     def import_data(
         self,
@@ -2374,114 +2223,4 @@ class KaneoStore:
         fmt: str = "auto",
         target_project_id: str | None = None,
     ) -> dict[str, Any]:
-        raw = (content or "").strip()
-        if not raw:
-            raise ValueError("Import content cannot be empty.")
-
-        detected = fmt.strip().lower() if fmt else "auto"
-        if detected == "auto":
-            detected = "json" if raw.startswith("{") or raw.startswith("[") else "markdown"
-
-        imported_projects = 0
-        imported_tasks = 0
-        last_project_id = target_project_id if target_project_id != ALL_PROJECTS_ID else None
-
-        if detected == "json":
-            data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(data.get("projects"), list):
-                project_entries = data["projects"]
-            elif isinstance(data, dict) and isinstance(data.get("tasks"), list):
-                project_entries = [data]
-            elif isinstance(data, list):
-                project_entries = [{"name": "导入项目", "tasks": data}]
-            else:
-                raise ValueError("Unsupported JSON structure for import.")
-
-            for p_entry in project_entries:
-                if last_project_id and len(project_entries) == 1 and not p_entry.get("create_new"):
-                    pid = self.resolve_project_id(project_id=last_project_id)
-                else:
-                    proj = self.create_project(
-                        name=str(p_entry.get("name") or "导入项目"),
-                        key=p_entry.get("key"),
-                        description=str(p_entry.get("description") or ""),
-                        workspace_path=str(p_entry.get("workspace_path") or ""),
-                        color=str(p_entry.get("color") or "#18181b"),
-                    )
-                    pid = proj["id"]
-                    imported_projects += 1
-                last_project_id = pid
-                for t_item in p_entry.get("tasks") or []:
-                    if not isinstance(t_item, dict) or not str(t_item.get("title", "")).strip():
-                        continue
-                    st = str(t_item.get("status", "todo"))
-                    if st not in VALID_STATUSES:
-                        st = "todo"
-                    pr = str(t_item.get("priority", "medium"))
-                    if pr not in VALID_PRIORITIES:
-                        pr = "medium"
-                    self.create_task(
-                        project_id=pid,
-                        title=str(t_item["title"]),
-                        description=str(t_item.get("description") or ""),
-                        status=st,
-                        priority=pr,
-                        start_date=t_item.get("start_date"),
-                        due_date=t_item.get("due_date"),
-                        assignee=str(t_item.get("assignee") or ""),
-                        labels=t_item.get("labels") or [],
-                        subtasks=t_item.get("subtasks") or [],
-                        linked_files=t_item.get("linked_files") or [],
-                        planned_today=t_item.get("planned_today"),
-                        estimate_minutes=t_item.get("estimate_minutes"),
-                        spent_seconds=t_item.get("spent_seconds"),
-                        recurrence=str(t_item.get("recurrence") or ""),
-                    )
-                    imported_tasks += 1
-            return {
-                "imported_projects": imported_projects,
-                "imported_tasks": imported_tasks,
-                "active_project_id": last_project_id or "",
-            }
-
-        pid = self.resolve_project_id(project_id=last_project_id)
-        if not pid or pid == ALL_PROJECTS_ID:
-            proj = self.create_project(name="Markdown 导入项目", key="IMP")
-            pid = proj["id"]
-            imported_projects += 1
-        last_project_id = pid
-
-        task_line_re = re.compile(r"^\s*[-*]\s*\[([ xX])\]\s+(.+)$")
-        date_range_re = re.compile(r"(\d{4}-\d{2}-\d{2})(?:\s*(?:~|->|to|至|—|-)\s*(\d{4}-\d{2}-\d{2}))?")
-
-        for line in raw.splitlines():
-            m = task_line_re.match(line)
-            if not m:
-                continue
-            done = m.group(1).lower() == "x"
-            body = m.group(2).strip()
-            s_date = None
-            d_date = None
-            dm = date_range_re.search(body)
-            if dm:
-                s_date = dm.group(1)
-                d_date = dm.group(2) or dm.group(1)
-                body = (body[: dm.start()] + body[dm.end() :]).strip(" ()[]|·-")
-            if not body:
-                continue
-            self.create_task(
-                project_id=pid,
-                title=body,
-                status="done" if done else "todo",
-                start_date=s_date,
-                due_date=d_date,
-            )
-            imported_tasks += 1
-
-        if imported_tasks == 0:
-            raise ValueError("未在 Markdown 中解析到 `- [ ] 任务标题` 格式的任务条目。")
-        return {
-            "imported_projects": imported_projects,
-            "imported_tasks": imported_tasks,
-            "active_project_id": last_project_id or "",
-        }
+        return _import_data_impl(self, content, fmt=fmt, target_project_id=target_project_id)

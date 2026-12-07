@@ -13,6 +13,8 @@ export interface CommandPaletteOptions {
   onToggleTimer: () => void;
   onStartBreak: () => void;
   onOpenFinishDay: () => void;
+  onOpenMorningBrief?: () => void;
+  onOpenBackup?: () => void;
   onOpenImportExport?: () => void;
   onOpenNewTask?: () => void;
 }
@@ -149,6 +151,17 @@ export function openCommandPalette(host: HTMLElement, opts: CommandPaletteOption
         run: () => opts.onOpenFinishDay(),
       },
     ];
+    if (opts.onOpenMorningBrief) {
+      navActions.splice(1, 0, {
+        id: "act-morning-brief",
+        group: "快捷操作",
+        icon: ICONS.sunrise,
+        title: "打开「晨间规划 Morning Brief」推荐 Top 3",
+        subtitle: "聚合逾期、72h 里程碑与未提交 Git 仓库，一键排入今日",
+        shortcut: "M",
+        run: () => opts.onOpenMorningBrief?.(),
+      });
+    }
     if (opts.onOpenNewTask) {
       navActions.splice(2, 0, {
         id: "act-new-task",
@@ -157,6 +170,16 @@ export function openCommandPalette(host: HTMLElement, opts: CommandPaletteOption
         title: "新建详细任务弹窗",
         shortcut: "N",
         run: () => opts.onOpenNewTask?.(),
+      });
+    }
+    if (opts.onOpenBackup) {
+      navActions.push({
+        id: "act-backup",
+        group: "快捷操作",
+        icon: ICONS.database,
+        title: "打开本地自动备份与同步恢复",
+        subtitle: "SQLite 每日滚动快照 · iCloud / 自定义目录同步",
+        run: () => opts.onOpenBackup?.(),
       });
     }
     if (opts.onOpenImportExport) {
@@ -188,7 +211,7 @@ export function openCommandPalette(host: HTMLElement, opts: CommandPaletteOption
           id: `proj-${p.id}`,
           group: "切换项目",
           icon: `<span class="sb-dot" style="background:${escapeHtml(p.color || "#18181b")}"></span>`,
-          title: p.name,
+          title: p.archived ? `${p.name} (已归档)` : p.name,
           subtitle: `${p.key}${p.workspace_name ? ` · ${p.workspace_name}` : ""}`,
           badge: `${p.stats.done}/${p.stats.total}`,
           run: () => opts.onSelectProject(p.id),
@@ -352,6 +375,7 @@ export function openShortcutsModal(host: HTMLElement): () => void {
   const rows: [string, string][] = [
     ["⌘K / Ctrl+K", "打开全局命令面板（跨项目搜任务 / 速记 / 切视图）"],
     ["T", "切换到「今日待办」专注视图"],
+    ["M", "打开「晨间规划 Morning Brief」推荐今日 Top 3"],
     ["I", "切换到「收集箱 · 日常」"],
     ["R", "打开「复盘与周报」统计面板"],
     ["G / B / L", "切换甘特图 / 看板 / 清单视图"],

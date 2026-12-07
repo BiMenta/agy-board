@@ -41,6 +41,7 @@ export interface TodayViewOptions {
   onFinishDay: (action: "postpone_tomorrow" | "move_to_backlog", taskIds: string[]) => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onSendToChat?: (task: Task) => void;
+  onOpenMorningBrief?: () => void;
 }
 
 export interface TodayBuckets {
@@ -445,7 +446,7 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
   const workInitElapsed = isBreakRunning ? 0 : initElapsed;
 
   // Build quick-add project choices (always include Inbox first for zero-friction personal capture!)
-  const realProjects = projects.filter((p) => p.id !== INBOX_PROJECT_ID);
+  const realProjects = projects.filter((p) => p.id !== INBOX_PROJECT_ID && !p.archived);
   const inboxOpt = inboxProject || projects.find((p) => p.id === INBOX_PROJECT_ID);
   const quickChoices: { id: string; label: string }[] = [
     { id: INBOX_PROJECT_ID, label: `📥 ${inboxOpt?.name || "收集箱 · 日常"}` },
@@ -737,6 +738,13 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
               <span>进度</span>
               <strong>${buckets.doneToday.length}/${totalTodayScope}</strong>
             </span>
+            ${
+              opts.onOpenMorningBrief
+                ? `<button type="button" class="btn btn-sm today-morning-btn" id="kt-morning-brief" title="生成今日晨间规划 Top 3 推荐 (M)">
+                    ${ICONS.sunrise}<span>${compact ? "晨间规划" : "晨间规划 · Top 3"}</span>
+                  </button>`
+                : ""
+            }
           </div>
 
           <div class="today-progress-track">
@@ -944,6 +952,10 @@ export function renderTodayView(container: HTMLElement, opts: TodayViewOptions):
       target_date: parsed.target_date,
     });
   };
+
+  container.querySelector("#kt-morning-brief")?.addEventListener("click", () => {
+    opts.onOpenMorningBrief?.();
+  });
 
   container.querySelector("#kt-quick-add")?.addEventListener("click", () => void submitQuickAdd());
   quickInput?.addEventListener("keydown", (e) => {

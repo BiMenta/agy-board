@@ -1,14 +1,14 @@
 {
   "name": "agy-board",
   "displayName": "Agy Board",
-  "version": "1.5.0",
-  "description": "Kaneo-inspired local personal workbench for Antigravity: Inbox, Today focus with 7-day workload & Pomodoro chime, recurring tasks, Cmd+K palette, Review analytics & Daily/Weekly report generator, interactive Gantt, Kanban, and Swarm hub.",
+  "version": "1.6.0",
+  "description": "Kaneo-inspired local personal workbench for Antigravity: Morning Brief Top-3 planner, Inbox, Today focus with 7-day workload & Pomodoro chime, recurring tasks, Markdown task dossiers & on-demand TODO.md write-back, Cmd+K palette, Review analytics & Daily/Weekly reports, project archiving, rolling backups, interactive Gantt, Kanban, and Swarm hub.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/BiMenta/agy-board",
   "suggestedPrompts": [
-    "打开今日待办视图，帮我梳理今天要推进的任务",
+    "做一下今天的晨间规划，推荐今日 Top 3 优先事项并排入今日待办",
     "生成本周工作周报，融合已完成任务、专注工时与 Git 提交",
     "同步我的全部 Antigravity 项目并打开全局甘特图总览",
-    "查看各项目的原生 Swarm 运行状态并同步到甘特图"
+    "检查我的本地自动备份快照并配置同步备份目录"
   ]
 }

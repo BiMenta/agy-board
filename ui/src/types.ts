@@ -17,6 +17,23 @@ export interface SubtaskItem {
   done: boolean;
 }
 
+export type ExternalLinkKind = "pr" | "issue" | "doc" | "commit" | "link";
+
+export interface ExternalLinkItem {
+  title: string;
+  url: string;
+  kind: ExternalLinkKind;
+}
+
+export interface SourceTodoRef {
+  file: string;
+  relative_file: string;
+  line_no: number;
+  last_synced_at?: string;
+}
+
+export type QuickFilterPreset = "" | "high" | "due_week" | "agent" | "mine";
+
 export interface ProjectStats {
   total: number;
   done: number;
@@ -37,6 +54,7 @@ export interface Project {
   agy_project_id: string;
   source: "antigravity" | "manual" | "inbox";
   color: string;
+  archived?: boolean;
   next_task_number: number;
   created_at: string;
   updated_at: string;
@@ -69,6 +87,8 @@ export interface Task {
   subtasks: SubtaskItem[];
   blocked_by: string[];
   linked_files: string[];
+  external_links?: ExternalLinkItem[];
+  source_todo?: SourceTodoRef | null;
   linked_conversation_id: string;
   linked_swarm_id?: string;
   linked_workstream_id?: string;
@@ -171,7 +191,101 @@ export interface Preferences {
   break_minutes?: number;
   daily_capacity_minutes?: number;
   timer_sound?: boolean;
+  auto_backup_enabled?: boolean;
+  backup_keep_days?: number;
+  backup_sync_dir?: string;
+  last_auto_backup_date?: string;
   [key: string]: unknown;
+}
+
+export interface MorningBriefTask {
+  id: string;
+  task_key: string;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  project_id: string;
+  project_name: string;
+  project_key: string;
+  project_color: string;
+  due_date: string | null;
+  start_date: string | null;
+  planned_today?: string | null;
+  estimate_minutes: number;
+  bucket: string;
+  score: number;
+  reasons: string[];
+  already_in_today: boolean;
+}
+
+export interface MorningDirtyRepo {
+  project_id: string;
+  project_name: string;
+  project_key: string;
+  project_color: string;
+  repo_path: string;
+  branch: string;
+  dirty_count: number;
+  latest_commit: string;
+}
+
+export interface MorningBriefData {
+  today: string;
+  scope_id: string;
+  scope_name: string;
+  summary: {
+    overdue: number;
+    today_active: number;
+    upcoming_72h: number;
+    done_today: number;
+    total_open: number;
+    dirty_repo_count: number;
+    daily_capacity_minutes: number;
+    recommended_minutes: number;
+    explicit_recommended_minutes: number;
+  };
+  recommended: MorningBriefTask[];
+  candidates: MorningBriefTask[];
+  dirty_repos: MorningDirtyRepo[];
+  agent_prompt: string;
+}
+
+export interface BackupItem {
+  filename: string;
+  path: string;
+  location: "local" | "sync_dir";
+  format: "sqlite" | "json";
+  kind: "auto" | "manual" | "pre-restore" | "sync";
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface BackupState {
+  backups_dir: string;
+  auto_backup_enabled: boolean;
+  backup_keep_days: number;
+  backup_sync_dir: string;
+  last_auto_backup_date: string;
+  icloud_suggested_dir: string;
+  backups: BackupItem[];
+  backup_result?: {
+    created: boolean;
+    filename: string;
+    path: string;
+    custom_latest_path?: string;
+    custom_sync_error?: string;
+  };
+}
+
+export interface TodoSyncResult {
+  updated: boolean;
+  already_synced: boolean;
+  task_key: string;
+  file: string;
+  relative_file: string;
+  line_no: number;
+  previous_line: string;
+  new_line: string;
 }
 
 export interface SwarmMember {
@@ -266,6 +380,9 @@ export interface Snapshot {
     focus_seconds_today: number;
   };
   postpone_result?: { moved: number; today: string };
+  morning_apply_result?: { applied: number; today: string };
+  restore_result?: { restored: boolean; projects: number; tasks: number; safety_backup: string };
+  todo_sync_result?: TodoSyncResult;
 }
 
 export type ReviewRange = "today" | "7d" | "30d";

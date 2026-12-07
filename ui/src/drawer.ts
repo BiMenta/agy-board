@@ -1,9 +1,37 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import { ICONS } from "./icons.js";
+import { renderMarkdownSafe } from "./markdown.js";
 import { RECURRENCE_OPTIONS } from "./quickparse.js";
-import type { LabelItem, Project, SubtaskItem, Task, TaskPriority, TaskStatus } from "./types.js";
+import type {
+  ExternalLinkItem,
+  ExternalLinkKind,
+  LabelItem,
+  Project,
+  SubtaskItem,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  TodoSyncResult,
+} from "./types.js";
 import { ALL_STATUSES, INBOX_PROJECT_ID, PRIORITY_META, STATUS_META } from "./types.js";
 import { buildAgentPrompt, copyText, escapeHtml, openFileInAuxPane, showToast } from "./utils.js";
+
+const LINK_KIND_LABEL: Record<ExternalLinkKind, string> = {
+  pr: "PR",
+  issue: "Issue",
+  doc: "文档",
+  commit: "Commit",
+  link: "链接",
+};
+
+function inferLinkKind(url: string): ExternalLinkKind {
+  const low = url.toLowerCase();
+  if (low.includes("/pull/") || low.includes("/merge_requests/")) return "pr";
+  if (low.includes("/issues/") || low.includes("/issue/")) return "issue";
+  if (low.includes("/commit/") || low.includes("/commits/")) return "commit";
+  if (/notion\.|feishu\.|larkoffice\.|docs\.google\.|yuque\.|confluence|\/wiki|\.md/i.test(low)) return "doc";
+  return "link";
+}
 
 export interface DrawerOptions {
   app: App;
@@ -16,13 +44,17 @@ export interface DrawerOptions {
   onClose: () => void;
   onSave: (taskId: string, patch: Record<string, unknown>) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
+  onSyncTodoFile?: (taskId: string) => Promise<TodoSyncResult | null>;
 }
 
 export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => void {
   const { app, project, allTasks, labelPalette } = opts;
   let draft: Task = JSON.parse(JSON.stringify(opts.task));
+  if (!Array.isArray(draft.external_links)) draft.external_links = [];
   let confirmDelete = false;
   let saving = false;
+  let syncingTodo = false;
+  let descMode: "preview" | "edit" = draft.description.trim() ? "preview" : "edit";
 
   const caps = (app.getHostCapabilities?.() || {}) as Record<string, unknown>;
   const canMessage = Boolean(caps.message);
@@ -189,8 +221,18 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
           </div>
 
           <div class="field">
-            <label for="kd-desc">描述 / 验收标准</label>
-            <textarea class="textarea" id="kd-desc" placeholder="补充任务目标、技术方案或注意事项...">${escapeHtml(draft.description)}</textarea>
+            <div class="drawer-sec-head">
+              <label for="kd-desc" style="margin:0">任务档案 · Markdown 笔记 / 验收标准</label>
+              <div class="seg" style="padding:2px">
+                <button type="button" class="seg-btn ${descMode === "preview" ? "is-active" : ""}" data-desc-mode="preview" style="height:22px;padding:0 8px;font-size:11px">${ICONS.eye}<span>预览</span></button>
+                <button type="button" class="seg-btn ${descMode === "edit" ? "is-active" : ""}" data-desc-mode="edit" style="height:22px;padding:0 8px;font-size:11px">${ICONS.edit}<span>编辑</span></button>
+              </div>
+            </div>
+            ${
+              descMode === "preview"
+                ? `<div class="md-preview-box" id="kd-desc-preview" title="双击进入 Markdown 编辑">${renderMarkdownSafe(draft.description)}</div>`
+                : `<textarea class="textarea" id="kd-desc" style="min-height:132px;font-family:var(--k-mono);font-size:12px" placeholder="支持 Markdown 标题、加粗、代码块、- [ ] 列表与链接...">${escapeHtml(draft.description)}</textarea>`
+            }
           </div>
 
           <div class="field">
@@ -250,6 +292,58 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
               <button type="button" class="btn btn-sm" id="kd-add-file">关联</button>
             </div>
           </div>
+
+          <div class="field">
+            <label>关联外部链接 (PR / Issue / 在线文档 / Commit)</label>
+            <div class="ext-link-list">
+              ${
+                (draft.external_links || []).length
+                  ? (draft.external_links || [])
+                      .map(
+                        (item: ExternalLinkItem, idx: number) => `<div class="ext-link-chip">
+                          <span class="ext-link-kind is-${escapeHtml(item.kind || "link")}">${escapeHtml(LINK_KIND_LABEL[item.kind] || "链接")}</span>
+                          <button type="button" class="ext-link-btn" data-open-ext="${escapeHtml(item.url)}" title="${escapeHtml(item.url)}">
+                            <span>${escapeHtml(item.title || item.url)}</span>
+                            ${ICONS.externalLink}
+                          </button>
+                          <button type="button" class="btn-ghost" data-del-ext="${idx}" style="border:0;background:transparent;padding:0 3px;cursor:pointer;color:var(--k-subtle)" title="移除">×</button>
+                        </div>`
+                      )
+                      .join("")
+                  : `<span style="font-size:11.5px;color:var(--k-subtle)">可粘贴 GitHub PR、Issue、飞书/Notion 文档链接集中归档</span>`
+              }
+            </div>
+            <div class="ext-link-add">
+              <input class="input" id="kd-ext-title" placeholder="标题（选填）" style="max-width:130px" />
+              <input class="input" id="kd-ext-url" placeholder="https://github.com/... 或文档链接" style="flex:1" />
+              <button type="button" class="btn btn-sm" id="kd-add-ext">添加</button>
+            </div>
+          </div>
+
+          ${(() => {
+            const mdLinked = draft.linked_files.find((f) => f.toLowerCase().endsWith(".md")) || "";
+            const srcLabel = draft.source_todo?.relative_file
+              ? `${draft.source_todo.relative_file}${draft.source_todo.line_no ? `:${draft.source_todo.line_no}` : ""}`
+              : mdLinked
+                ? mdLinked.split("/").pop() || mdLinked
+                : "";
+            const hasDescRef = /来源：\s*`[^`:\n]+\.md:\d+`/i.test(draft.description || "");
+            if (!opts.onSyncTodoFile || (!draft.source_todo && !mdLinked && !hasDescRef)) return "";
+            const targetMark = draft.status === "done" ? "[x] 已完成" : "[ ] 未完成";
+            return `
+              <div class="todo-sync-box">
+                <div class="todo-sync-info">
+                  <div class="todo-sync-title">${ICONS.checkSquare}<span>Markdown 源文件按需回写</span></div>
+                  <div class="todo-sync-sub">
+                    目标：<code>${escapeHtml(srcLabel || "工作区 .md 文件")}</code> · 当前将同步为 <strong>${targetMark}</strong>（仅点击时写入）
+                  </div>
+                </div>
+                <button type="button" class="btn btn-sm" id="kd-sync-todo" ${syncingTodo ? "disabled" : ""}>
+                  ${ICONS.refresh}<span>${syncingTodo ? "同步中..." : "同步回 TODO.md"}</span>
+                </button>
+              </div>
+            `;
+          })()}
         </div>
       </aside>
     `;
@@ -279,6 +373,7 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
 
     backdrop.querySelector<HTMLSelectElement>("#kd-status")?.addEventListener("change", (e) => {
       draft.status = (e.target as HTMLSelectElement).value as TaskStatus;
+      render();
       void persist({ status: draft.status });
     });
 
@@ -324,6 +419,29 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
     backdrop.querySelector<HTMLInputElement>("#kd-assignee")?.addEventListener("change", (e) => {
       draft.assignee = (e.target as HTMLInputElement).value.trim();
       void persist({ assignee: draft.assignee });
+    });
+
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-desc-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.descMode as "preview" | "edit";
+        if (nextMode === descMode) return;
+        const ta = backdrop.querySelector<HTMLTextAreaElement>("#kd-desc");
+        if (ta && ta.value !== draft.description) {
+          draft.description = ta.value;
+          void persist({ description: draft.description });
+        }
+        descMode = nextMode;
+        render();
+        if (descMode === "edit") {
+          window.setTimeout(() => backdrop.querySelector<HTMLTextAreaElement>("#kd-desc")?.focus(), 15);
+        }
+      });
+    });
+
+    backdrop.querySelector("#kd-desc-preview")?.addEventListener("dblclick", () => {
+      descMode = "edit";
+      render();
+      window.setTimeout(() => backdrop.querySelector<HTMLTextAreaElement>("#kd-desc")?.focus(), 15);
     });
 
     backdrop.querySelector<HTMLTextAreaElement>("#kd-desc")?.addEventListener("change", (e) => {
@@ -444,6 +562,89 @@ export function openTaskDrawer(host: HTMLElement, opts: DrawerOptions): () => vo
       if (e.key === "Enter") {
         e.preventDefault();
         addFile();
+      }
+    });
+
+    // External links
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-open-ext]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const url = btn.dataset.openExt || "";
+        if (!url) return;
+        let opened = false;
+        if (/^https?:\/\//i.test(url)) {
+          try {
+            if (typeof (app as any).openLink === "function") {
+              await (app as any).openLink({ url });
+              opened = true;
+            }
+          } catch {
+            opened = false;
+          }
+        }
+        if (!opened) {
+          const copied = await copyText(url);
+          showToast(copied ? "已复制链接地址" : url);
+        }
+      });
+    });
+    backdrop.querySelectorAll<HTMLButtonElement>("[data-del-ext]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.delExt);
+        draft.external_links = draft.external_links || [];
+        draft.external_links.splice(idx, 1);
+        render();
+        void persist({ external_links: draft.external_links });
+      });
+    });
+    const addExtLink = () => {
+      const urlInp = backdrop.querySelector<HTMLInputElement>("#kd-ext-url");
+      const titleInp = backdrop.querySelector<HTMLInputElement>("#kd-ext-title");
+      const url = urlInp?.value.trim() || "";
+      if (!url) return;
+      if (/^\s*(?:javascript|data|vbscript):/i.test(url)) {
+        showToast("不支持不安全的链接协议");
+        return;
+      }
+      const title = titleInp?.value.trim() || url.replace(/^https?:\/\//i, "").replace(/\/$/, "").slice(0, 60);
+      draft.external_links = draft.external_links || [];
+      if (!draft.external_links.some((l) => l.url === url)) {
+        draft.external_links.push({ title, url, kind: inferLinkKind(url) });
+        render();
+        void persist({ external_links: draft.external_links });
+      }
+    };
+    backdrop.querySelector("#kd-add-ext")?.addEventListener("click", addExtLink);
+    backdrop.querySelector<HTMLInputElement>("#kd-ext-url")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addExtLink();
+      }
+    });
+
+    // On-demand TODO.md write-back
+    backdrop.querySelector("#kd-sync-todo")?.addEventListener("click", async () => {
+      if (!opts.onSyncTodoFile || syncingTodo) return;
+      syncingTodo = true;
+      render();
+      try {
+        const res = await opts.onSyncTodoFile(draft.id);
+        if (res) {
+          draft.source_todo = {
+            file: res.file,
+            relative_file: res.relative_file,
+            line_no: res.line_no,
+          };
+          showToast(
+            res.already_synced
+              ? `${res.relative_file}:${res.line_no} 复选框状态已同步，无需修改`
+              : `已更新 ${res.relative_file}:${res.line_no} 复选框状态`
+          );
+        }
+      } catch (err) {
+        showToast(`同步失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        syncingTodo = false;
+        render();
       }
     });
 

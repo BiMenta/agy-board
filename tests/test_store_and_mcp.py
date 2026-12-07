@@ -721,6 +721,260 @@ class KaneoStoreAndMcpTests(unittest.TestCase):
             self.assertIn("工作日报", app_rep["markdown_report"])
             self.assertEqual(t2["task_key"], "PAP-1")
 
+    def test_morning_brief_scoring_dirty_git_and_apply(self) -> None:
+        from datetime import date, timedelta
+
+        today = date.today()
+        iso = lambda d: (today + timedelta(days=d)).isoformat()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo_dir = root / "dirty_repo"
+            repo_dir.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Tester"], check=True)
+            (repo_dir / "main.py").write_text("print('v1')\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_dir), "add", "main.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
+            # Leave uncommitted dirty changes
+            (repo_dir / "main.py").write_text("print('v2')\n", encoding="utf-8")
+            (repo_dir / "draft.md").write_text("wip\n", encoding="utf-8")
+
+            store = KaneoStore(data_dir=root / "data", seed_demo=False, sync_agy=False)
+            p1 = store.create_project(name="后端核心", key="API", workspace_path=str(repo_dir))
+            t_over = store.create_task(project_id=p1["id"], title="修复线上超时告警", priority="urgent", due_date=iso(-2), estimate_minutes=45)
+            t_due = store.create_task(project_id=p1["id"], title="提交版本发布说明", priority="high", due_date=iso(0), estimate_minutes=30)
+            t_soon = store.create_task(project_id=p1["id"], title="准备明天的联调评审", priority="medium", due_date=iso(1), estimate_minutes=25)
+            t_low = store.create_task(project_id=p1["id"], title="顺手整理旧笔记", status="backlog", priority="low")
+
+            res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_morning_brief", "arguments": {"top_n": 3}}},
+            )
+            self.assertFalse(res.get("isError", False))
+            brief = res["structuredContent"]
+            self.assertEqual(len(brief["recommended"]), 3)
+            self.assertEqual(brief["recommended"][0]["id"], t_over["id"])
+            self.assertEqual(brief["recommended"][1]["id"], t_due["id"])
+            self.assertEqual(brief["summary"]["overdue"], 1)
+            self.assertEqual(brief["summary"]["dirty_repo_count"], 1)
+            self.assertEqual(brief["dirty_repos"][0]["dirty_count"], 2)
+            self.assertIn(t_over["task_key"], brief["agent_prompt"])
+            self.assertIn("未提交", brief["agent_prompt"])
+
+            # Adopt overdue + backlog tasks via board_app_morning_brief
+            applied = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_app_morning_brief",
+                        "arguments": {"apply_task_ids": [t_over["id"], t_low["id"]], "return_project_id": p1["id"]},
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(applied["morning_apply_result"]["applied"], 2)
+            t_over_after = store.get_task(t_over["id"])
+            t_low_after = store.get_task(t_low["id"])
+            self.assertEqual(t_over_after["due_date"], iso(0))
+            self.assertEqual(t_over_after["planned_today"], iso(0))
+            self.assertEqual(t_low_after["status"], "todo")
+            self.assertEqual(t_low_after["planned_today"], iso(0))
+            self.assertEqual(t_soon["task_key"], "API-3")
+
+    def test_project_archiving_excludes_global_today_and_protects_inbox(self) -> None:
+        from datetime import date
+
+        today_iso = date.today().isoformat()
+        with tempfile.TemporaryDirectory() as td:
+            store = KaneoStore(data_dir=Path(td), seed_demo=False, sync_agy=False)
+            p_act = store.create_project(name="活跃项目", key="ACT")
+            p_old = store.create_project(name="已完成旧项目", key="OLD")
+            store.create_task(project_id=p_act["id"], title="当前任务", due_date=today_iso)
+            store.create_task(project_id=p_old["id"], title="历史未关闭项", due_date=today_iso)
+
+            # Archive p_old via MCP tool
+            arch_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_archive_project", "arguments": {"project_id": p_old["id"], "archived": True}}},
+            )
+            self.assertFalse(arch_res.get("isError", False))
+            self.assertTrue(arch_res["structuredContent"]["project"]["archived"])
+
+            # Global __all__ list and snapshot exclude archived tasks, while explicit single-project view still shows them
+            global_tasks = store.list_tasks(project_id=ALL_PROJECTS_ID)
+            self.assertEqual(len(global_tasks), 1)
+            self.assertEqual(global_tasks[0]["project_id"], p_act["id"])
+
+            old_tasks = store.list_tasks(project_id=p_old["id"])
+            self.assertEqual(len(old_tasks), 1)
+
+            snap = store.get_snapshot(project_id=ALL_PROJECTS_ID)
+            self.assertEqual(snap["total_stats"]["total"], 1)
+            self.assertEqual(snap["today_stats"]["today"], 1)
+
+            # Inbox cannot be archived
+            store.ensure_inbox_project()
+            err = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_archive_project", "arguments": {"project_id": INBOX_PROJECT_ID, "archived": True}}},
+            )
+            self.assertTrue(err.get("isError"))
+
+            # Unarchive via app tool restores tasks into global scope
+            unarch = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_app_save_project", "arguments": {"action": "unarchive", "project_id": p_old["id"]}}},
+            )["structuredContent"]
+            self.assertFalse(unarch["saved_project"]["archived"])
+            self.assertEqual(len(store.list_tasks(project_id=ALL_PROJECTS_ID)), 2)
+
+    def test_rolling_backup_custom_sync_dir_pruning_and_safe_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            sync_dir = root / "icloud_sync"
+            outside_file = root / "outside.db"
+            outside_file.write_text("not-allowed", encoding="utf-8")
+
+            store = KaneoStore(data_dir=data_dir, seed_demo=False, sync_agy=False)
+            p = store.create_project(name="重要科研", key="RES")
+            store.create_task(project_id=p["id"], title="关键实验记录")
+
+            # Seed fake older auto backups to verify retention pruning
+            bdir = data_dir / "backups"
+            for day_idx in range(1, 6):
+                (bdir / f"agy_board-auto-2026-01-0{day_idx}.db").write_bytes(b"old")
+
+            # Configure sync dir & keep_days=2, then trigger manual backup via MCP
+            cfg = handle_message(
+                store,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_backup",
+                        "arguments": {"action": "configure", "auto_enabled": True, "keep_days": 2, "custom_dir": str(sync_dir)},
+                    },
+                },
+            )["structuredContent"]
+            self.assertEqual(cfg["backup_keep_days"], 2)
+            self.assertEqual(cfg["backup_sync_dir"], str(sync_dir))
+
+            created = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_backup", "arguments": {"action": "create"}}},
+            )["structuredContent"]
+            self.assertTrue(created["created"])
+            self.assertTrue(Path(created["path"]).is_file())
+            self.assertTrue((sync_dir / "agy-board-latest.json").is_file())
+            self.assertLessEqual(len(list(bdir.glob("agy_board-auto-*.db"))), 2)
+
+            # Mutate state after backup, then restore SQLite snapshot safely
+            store.create_task(project_id=p["id"], title="误操作新增任务")
+            self.assertEqual(len(store.list_tasks(project_id=p["id"])), 2)
+
+            # Reject arbitrary path outside allowed backup directories
+            bad_restore = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_backup", "arguments": {"action": "restore", "backup_path": str(outside_file)}}},
+            )
+            self.assertTrue(bad_restore.get("isError"))
+
+            # Valid SQLite restore recovers original 1 task and creates pre-restore safety snapshot
+            restored = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_backup", "arguments": {"action": "restore", "backup_path": created["path"]}}},
+            )["structuredContent"]
+            self.assertTrue(restored["restored"])
+            self.assertTrue(Path(restored["safety_backup"]).is_file())
+            self.assertEqual(len(store.list_tasks(project_id=p["id"])), 1)
+            self.assertEqual(store.list_tasks(project_id=p["id"])[0]["title"], "关键实验记录")
+
+            # Valid JSON sync-dir restore also works cleanly
+            restored_json = store.restore_backup(str(sync_dir / "agy-board-latest.json"))
+            self.assertTrue(restored_json["restored"])
+            self.assertEqual(restored_json["format"], "json")
+            self.assertEqual(restored_json["tasks"], 1)
+
+    def test_explicit_on_demand_todo_markdown_writeback_and_external_links(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws_dir = root / "workspace"
+            ws_dir.mkdir()
+            todo_md = ws_dir / "TODO.md"
+            todo_md.write_text(
+                "# Roadmap\n- [ ] 实现缓存预热脚本 (2026-12-08)\n- [x] 初始化仓库结构\n",
+                encoding="utf-8",
+            )
+            outside_md = root / "outside.md"
+            outside_md.write_text("- [ ] 不允许越界写入\n", encoding="utf-8")
+
+            store = KaneoStore(data_dir=root / "data", seed_demo=False, sync_agy=False)
+            proj = store.create_project(name="工具链", key="CLI", workspace_path=str(ws_dir))
+
+            # Scan & import TODOs
+            scan = store.scan_project_workspace(proj["id"])
+            imp = store.import_workspace_todos(proj["id"], scan["todos"])
+            self.assertEqual(imp["imported"], 2)
+            t1 = imp["tasks"][0]
+            self.assertIsNotNone(t1["source_todo"])
+
+            # Verify external_links normalization (kind inference + XSS blocking) & JSON roundtrip
+            t1 = store.update_task(
+                t1["id"],
+                {
+                    "status": "done",
+                    "external_links": [
+                        {"title": "PR #42", "url": "https://github.com/BiMenta/agy-board/pull/42"},
+                        {"title": "恶意链接", "url": "javascript:alert(1)"},
+                        {"url": "https://docs.google.com/document/d/demo"},
+                    ],
+                },
+            )
+            self.assertEqual(len(t1["external_links"]), 2)
+            self.assertEqual(t1["external_links"][0]["kind"], "pr")
+            self.assertEqual(t1["external_links"][1]["kind"], "doc")
+
+            # Confirm completing task did NOT silently mutate TODO.md!
+            self.assertIn("- [ ] 实现缓存预热脚本", todo_md.read_text(encoding="utf-8"))
+
+            # Shift line numbers in TODO.md to verify fuzzy fallback match
+            todo_md.write_text(
+                "# Roadmap\n\n> 新增说明行\n\n- [ ] 实现缓存预热脚本 (2026-12-08)\n- [x] 初始化仓库结构\n",
+                encoding="utf-8",
+            )
+
+            # Explicit on-demand MCP write-back flips checkbox to [x]
+            sync_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_sync_todo_file", "arguments": {"task_id": t1["task_key"]}}},
+            )
+            self.assertFalse(sync_res.get("isError", False))
+            payload = sync_res["structuredContent"]
+            self.assertTrue(payload["updated"])
+            self.assertEqual(payload["line_no"], 5)
+            self.assertIn("- [x] 实现缓存预热脚本 (2026-12-08)", todo_md.read_text(encoding="utf-8"))
+
+            # Second sync is an idempotent no-op
+            sync_again = store.sync_task_to_source_markdown(t1["id"])
+            self.assertFalse(sync_again["updated"])
+            self.assertTrue(sync_again["already_synced"])
+
+            # Security check: reject source_todo pointing outside project workspace
+            t_out = store.create_task(
+                project_id=proj["id"],
+                title="不允许越界写入",
+                status="done",
+                source_todo={"file": str(outside_md), "relative_file": "outside.md", "line_no": 1},
+            )
+            out_res = handle_message(
+                store,
+                {"method": "tools/call", "params": {"name": "board_sync_todo_file", "arguments": {"task_id": t_out["id"]}}},
+            )
+            self.assertTrue(out_res.get("isError"))
+            self.assertIn("- [ ] 不允许越界写入", outside_md.read_text(encoding="utf-8"))
+
     def test_launcher_stdio_roundtrip(self) -> None:
         launcher = ROOT / "bin" / "agy-board-server"
         req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"

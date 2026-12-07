@@ -4,14 +4,17 @@ import { openCommandPalette } from "./command.js";
 import { openTaskDrawer } from "./drawer.js";
 import { renderGanttView } from "./gantt.js";
 import { ICONS, priorityBadgeHtml, statusIcon } from "./icons.js";
-import { openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openBackupModal, openProjectModal, openWorkspaceScanModal } from "./modals.js";
+import { openMorningBriefModal } from "./morning.js";
 import { parseQuickInput } from "./quickparse.js";
 import { renderReviewView } from "./review.js";
 import { openSwarmDispatchModal, renderSwarmView } from "./swarm.js";
 import { KANEO_BASE_CSS } from "./styles.js";
 import { classifyTodayTasks, openFinishDayModal, renderTodayView } from "./today.js";
 import type {
+  BackupState,
   ConversationItem,
+  MorningBriefData,
   Project,
   ReviewRange,
   ReviewReportData,
@@ -211,6 +214,79 @@ function openDrawerFor(taskId: string): void {
       if (next) {
         applySnapshot(next, true);
         showToast("已删除任务");
+      }
+    },
+    onSyncTodoFile: async (tid) => {
+      const next = await callAppTool<Snapshot>("board_app_sync_todo_file", {
+        task_id: tid,
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        return next.todo_sync_result || null;
+      }
+      return null;
+    },
+  });
+}
+
+function openAuxMorningBrief(): void {
+  if (!snap) return;
+  const scopeId = auxTab === "today" ? ALL_PROJECTS_ID : snap.active_project_id;
+  openMorningBriefModal(document.body, {
+    app,
+    onFetch: async () =>
+      await callAppTool<MorningBriefData>("board_app_morning_brief", {
+        project_id: scopeId,
+        top_n: 3,
+      }),
+    onApply: async (taskIds) => {
+      const next = await callAppTool<Snapshot>("board_app_morning_brief", {
+        project_id: scopeId,
+        apply_task_ids: taskIds,
+        return_project_id: snap?.active_project_id,
+      });
+      if (next) {
+        applySnapshot(next, true);
+        const cnt = next.morning_apply_result?.applied ?? taskIds.length;
+        showToast(`已采纳 ${cnt} 项排入今日待办`);
+      }
+    },
+    onOpenTask: async (taskId, taskPid) => {
+      if (snap?.tasks.some((t) => t.id === taskId)) {
+        openDrawerFor(taskId);
+        return;
+      }
+      didInitialScroll = false;
+      await callAppTool("board_app_set_prefs", { patch: { active_project_id: taskPid } }).catch(() => {});
+      await refresh(taskPid);
+      openDrawerFor(taskId);
+    },
+  });
+}
+
+function openAuxBackupModal(): void {
+  openBackupModal(document.body, {
+    onFetch: async () => await callAppTool<BackupState>("board_app_backup", { action: "list" }),
+    onCreate: async () => await callAppTool<BackupState>("board_app_backup", { action: "create" }),
+    onConfigure: async (cfg) =>
+      await callAppTool<BackupState>("board_app_backup", {
+        action: "configure",
+        auto_enabled: cfg.auto_enabled,
+        keep_days: cfg.keep_days,
+        custom_dir: cfg.custom_dir,
+      }),
+    onRestore: async (backupPath) => {
+      const next = await callAppTool<Snapshot>("board_app_backup", {
+        action: "restore",
+        backup_path: backupPath,
+        return_project_id: ALL_PROJECTS_ID,
+      });
+      if (next) {
+        didInitialScroll = false;
+        applySnapshot(next, false);
+        const r = next.restore_result;
+        showToast(r ? `已恢复 ${r.projects} 个项目、${r.tasks} 项任务` : "备份恢复成功");
       }
     },
   });
@@ -420,12 +496,22 @@ function renderAll(): void {
             <option value="${ALL_PROJECTS_ID}" ${allMode ? "selected" : ""}>全部项目总览 (${snap.total_stats.total})</option>
             <option value="${INBOX_PROJECT_ID}" ${snap.active_project_id === INBOX_PROJECT_ID ? "selected" : ""}>📥 收集箱 · 日常 (${snap.inbox_stats?.pending ?? 0})</option>
             ${snap.projects
-              .filter((p) => p.id !== INBOX_PROJECT_ID)
+              .filter((p) => p.id !== INBOX_PROJECT_ID && !p.archived)
               .map(
                 (p) =>
                   `<option value="${escapeHtml(p.id)}" ${p.id === proj?.id ? "selected" : ""}>${p.is_active_agy ? "● " : ""}${escapeHtml(p.name)} (${p.stats.total})</option>`
               )
               .join("")}
+            ${(() => {
+              const arch = snap.projects.filter((p) => p.id !== INBOX_PROJECT_ID && p.archived);
+              if (!arch.length) return "";
+              return `<optgroup label="已归档项目 (${arch.length})">${arch
+                .map(
+                  (p) =>
+                    `<option value="${escapeHtml(p.id)}" ${p.id === proj?.id ? "selected" : ""}>[归档] ${escapeHtml(p.name)} (${p.stats.total})</option>`
+                )
+                .join("")}</optgroup>`;
+            })()}
           </select>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" id="ka-cmdk" title="打开命令面板与快速速记 (Cmd+K)">${ICONS.command}</button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm ${auxTab === "review" ? "is-active" : ""}" id="ka-review-btn" title="复盘统计与一键日报/周报" style="${auxTab === "review" ? "background:var(--k-surface-2);color:var(--k-text)" : ""}">${ICONS.chart}</button>
@@ -591,6 +677,7 @@ function renderAll(): void {
       onFinishDay: actions.finishDay,
       onOpenTask: openDrawerFor,
       onSendToChat: (task) => void sendTaskToChat(task),
+      onOpenMorningBrief: openAuxMorningBrief,
     });
   } else if (auxTab === "gantt") {
     const api = renderGanttView(content, {
@@ -790,6 +877,8 @@ function openAuxCommandPalette(): void {
         onConfirm: actions.finishDay,
       });
     },
+    onOpenMorningBrief: () => openAuxMorningBrief(),
+    onOpenBackup: () => openAuxBackupModal(),
   });
 }
 

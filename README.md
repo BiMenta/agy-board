@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="Agy Board Logo" />
   <h1>Agy Board</h1>
-  <p><strong>Antigravity 本地个人工作台与 AI 调度中枢（收集箱 · 今日待办与 7 天负荷 · 复盘周报 · Cmd+K 速记 · 甘特图 · 看板 · Swarm 联动）</strong></p>
+  <p><strong>Antigravity 本地个人工作台与 AI 调度中枢（晨间规划 · 收集箱 · 今日待办与 7 天负荷 · 复盘周报 · Markdown 档案 · 自动备份 · 甘特图 · 看板 · Swarm 联动）</strong></p>
   <p>原生 Antigravity MCP App 插件 | 左侧栏全屏工作台 + 右侧辅助面板双入口 | 零外部依赖本地 SQLite | MIT License</p>
 </div>
 
@@ -15,20 +15,28 @@
 
 ![跨项目全局甘特图](docs/screenshots/gantt-portfolio-light.png)
 
-### 2. 今日待办专注视图（收集箱 · 未来 7 天拖拽负荷条 · 周期重复 · 番茄钟提示音与休息）
+### 2. 今日待办专注视图与晨间规划（Morning Brief Top 3 · 7 天拖拽负荷 · 番茄钟 · 项目归档）
 
 ![今日待办浅色模式](docs/screenshots/today-focus-light.png)
 
+![晨间专注规划 Morning Brief](docs/screenshots/morning-brief-light.png)
+
 <details>
-<summary>点击查看深色模式（Dark Theme）与 Cmd+K 全局命令面板预览</summary>
+<summary>点击查看深色模式（Dark Theme）、Cmd+K 全局命令面板与自动滚动备份弹窗</summary>
 
 ![今日待办深色模式](docs/screenshots/today-focus-dark.png)
 
 ![Cmd+K 全局命令面板与行内快录解析](docs/screenshots/cmdk-palette-light.png)
 
+![本地自动滚动备份与自定义同步目录](docs/screenshots/backup-sync-light.png)
+
 </details>
 
-### 3. 复盘统计与一键日报 / 周报生成器（专注趋势 · 项目占比 · Git & 会话自动聚合）
+### 3. 任务 Markdown 档案、外部链接与 `TODO.md` 按需回写（含快捷筛选条）
+
+![任务 Markdown 档案与快捷筛选](docs/screenshots/task-dossier-markdown.png)
+
+### 4. 复盘统计与一键日报 / 周报生成器（专注趋势 · 项目占比 · Git & 会话自动聚合）
 
 ![复盘统计与一键周报浅色模式](docs/screenshots/review-insights-light.png)
 
@@ -39,15 +47,15 @@
 
 </details>
 
-### 4. 四列敏捷看板（待办 / 进行中 / 评审中 / 已完成）
+### 5. 四列敏捷看板（待办 / 进行中 / 评审中 / 已完成）
 
 ![四列敏捷看板](docs/screenshots/kanban-board-light.png)
 
-### 5. 原生 Swarm 多智能体团队联动监控（深色模式）
+### 6. 原生 Swarm 多智能体团队联动监控（深色模式）
 
 ![Swarm 多智能体团队联动监控](docs/screenshots/swarm-monitor-dark.png)
 
-### 6. 右侧辅助面板（对话旁随时操作今日待办与紧凑甘特图）
+### 7. 右侧辅助面板（对话旁随时操作今日待办与紧凑甘特图）
 
 | 右侧面板 · 今日待办 & 专注计时 | 右侧面板 · 紧凑甘特图 & 依赖连线 |
 | :---: | :---: |
@@ -74,12 +82,18 @@
    - **自动聚合今日聚焦 & 行内快录语法**：跨全部项目与收集箱自动聚合**已逾期、今日排期、进行中/评审中**任务，输入框直接支持 `准备汇报 !高 45m #科研 @每周` 等实时语法解析预览。
    - **周期重复任务（Recurring Tasks）**：支持**每天 / 工作日 / 每周 / 每月 / 完成后 N 天**重复，勾选完成后幂等生成下一期任务并重置子任务。
    - **番茄钟提示音 & 休息倒计时**：支持番茄钟 25m / 正计时 / 5m 休息模式（休息不计入工作时长），倒计时结束自动播放柔和 Web Audio 提示音（可一键静音）。
-   - **`Cmd+K` 全局命令面板与快捷键**：支持跨项目模糊搜任务、一键速记到收集箱、切换视图与启停计时；单键快捷键支持 `T`（今日）/ `I`（收集箱）/ `R`（复盘）/ `G`（甘特）/ `B`（看板）/ `L`（清单）/ `N`（新建）/ `Space`（计时）/ `?`（速查）。
+   - **`Cmd+K` 全局命令面板与快捷键**：支持跨项目模糊搜任务、一键速记到收集箱、切换视图与启停计时；单键快捷键支持 `T`（今日）/ `M`（晨间规划）/ `I`（收集箱）/ `R`（复盘）/ `G`（甘特）/ `B`（看板）/ `L`（清单）/ `N`（新建）/ `Space`（计时）/ `?`（速查）。
+   - **「晨间规划 (Morning Brief)」推荐引擎**：结合已逾期、今日截止、进行中任务、72h 甘特图里程碑与绑定 Git 仓库未提交改动，本地确定性打分推荐今日 Top 3 聚焦事项，支持一键采纳排入今日或发送给 Agent 深度排程。
    - **「结束今日 (Finish Day)」一键复盘**：汇总今日完成与专注时长，将未完成任务顺延到明天（保留多天甘特图原有排期）或移回待办池。
-5. **复盘统计与一键日报 / 周报生成器**
+5. **任务 Markdown 档案、`TODO.md` 按需回写、项目归档与数据安全**
+   - **任务 Markdown 档案 & 外部链接**：任务抽屉支持安全零依赖 Markdown 渲染预览/编辑切换（标题、清单、引用、代码块），并可集中归档 GitHub PR、Issue、Commit 与在线文档链接。
+   - **按需 `TODO.md` 显式回写**：从工作区扫描导入的任务可点击「同步回 `TODO.md`」精确切换源文件对应 `- [ ]` / `- [x]` 复选框（严格限定在绑定工作区目录内，绝不静默自动改动代码仓）。
+   - **项目软归档 & 智能快捷筛选**：完结项目可一键归档折叠至侧栏「已归档项目」并自动退出全局今日/复盘统计；顶部快捷视图支持一键筛选「高优/紧急」「7天内到期」「Agent/Swarm」「个人待办」。
+   - **本地自动滚动备份 & 自定义同步目录**：内置每日 SQLite 自动快照（默认保留 14 天），支持配置 iCloud Drive / 私有 Git 目录同步镜像 JSON，并提供恢复前防误操作快照保护。
+6. **复盘统计与一键日报 / 周报生成器**
    - 内置纯 SVG **每日专注与完成趋势图**、**项目投入占比分布**及连续推进天数（Streak）与计划达成率 KPI。
    - 一键生成 **今日日报 / 近 7 天周报 / 近 30 天复盘 Markdown**，自动融合已完成任务、累计专注工时、绑定工作区真实 Git 提交与 Antigravity 会话记录，支持按需勾选开关、直接微调、一键复制或下载 `.md` 文件。
-6. **Kaneo 风格极简甘特图与看板交互**
+7. **Kaneo 风格极简甘特图与看板交互**
    - 自动跟随 Antigravity 浅色/深色主题（同步 Host CSS Variables）。
    - **直接拖拽改期**：拖动任务条整体平移起止日期，拖动左右手柄分别调整开始日期或截止日期，附带实时日期浮标。
    - 支持周期翻页、日期选择器、**回到今天**高亮定位、时间轴缩放（紧凑 / 标准 / 宽松）、**极简灰 / 状态着色**风格切换、`blocked_by` 前置依赖连线，以及底部未排期任务托盘。
@@ -150,11 +164,15 @@ chmod +x scripts/install.sh scripts/uninstall.sh
 | `board_list_projects` | 列出项目、工作区绑定与进度统计 |
 | `board_create_project` | 新建项目并可选绑定 `workspace_path` |
 | `board_list_tasks` | 按项目、工作区、状态、优先级、关键词或 `today_only` 查询任务 |
-| `board_create_task` | 创建任务（支持 `project_id="inbox"` 写入收集箱），可设置起止日期、今日标记、预估耗时、周期重复 `recurrence`、标签、子任务与依赖 |
-| `board_update_task` | 按 `task_id` 或任务编号更新状态、周期重复、耗时、排期，或通过 `project_id` 跨项目转移任务 |
+| `board_create_task` | 创建任务（支持 `project_id="inbox"` 写入收集箱），可设置起止日期、今日标记、预估耗时、周期重复 `recurrence`、外部链接 `external_links`、标签、子任务与依赖 |
+| `board_update_task` | 按 `task_id` 或任务编号更新状态、周期重复、耗时、外部链接、排期，或通过 `project_id` 跨项目转移任务 |
 | `board_delete_task` | 删除指定任务 |
+| `board_morning_brief` | 生成今日晨间规划（推荐 Top 3 与未提交 Git 仓库摘要），传 `apply_task_ids` 可一键采纳排入今日 |
 | `board_finish_day` | 结束今日工作流：停止计时器并将未完成任务一键顺延到明天或退回待办池 |
 | `board_generate_report` | 生成今日日报 / 近 7 天周报 / 近 30 天复盘统计与 Markdown 报告（融合任务、专注工时、Git 提交与会话） |
+| `board_archive_project` | 软归档或恢复项目（归档后自动退出全局今日与总览统计，仍可随时查看） |
+| `board_backup` | 管理本地每日 SQLite 自动滚动快照、自定义同步目录（如 iCloud Drive）与防误操作安全恢复 |
+| `board_sync_todo_file` | 显式按需将任务完成状态回写到绑定工作区 Markdown 源文件对应 `- [ ]` / `- [x]` 复选框 |
 | `board_export_project` | 导出为 JSON 或含 Mermaid 甘特图的 Markdown |
 
 ---
@@ -193,11 +211,14 @@ agy-board/
 ├── server/
 │   ├── agy_sync.py             # Antigravity 项目发现、会话活跃度与工作区待办扫描（只读）
 │   ├── swarm_sync.py           # 原生 Swarm (members.json / view.json / board.jsonl) 解析（只读）
+│   ├── daily.py                # 今日聚焦分类、周期重复计算、番茄钟计时、收尾与晨间规划引擎
+│   ├── backup.py               # 每日 SQLite 滚动快照、自定义同步目录、安全恢复与 TODO.md 按需回写
+│   ├── exporter.py             # JSON 与 Markdown/Mermaid 甘特图双向导入导出
 │   ├── review.py               # 专注统计、项目分布、本地 Git 提交聚合与日报/周报 Markdown 生成
-│   ├── store.py                # SQLite 本地持久化、今日待办/计时、Swarm 同步与导入导出
+│   ├── store.py                # SQLite 核心持久化、项目归档与 Antigravity / Swarm 同步
 │   └── mcp_server.py           # 零依赖 stdio JSON-RPC 2.0 MCP Server + MCP Apps 托管
 ├── ui/
-│   ├── src/                    # TypeScript 源码（今日待办与7天负荷、复盘周报、收集箱、Cmd+K、甘特图、看板、Swarm）
+│   ├── src/                    # TypeScript 源码（晨间规划、Markdown 档案、今日待办、复盘周报、Cmd+K、甘特图、看板、Swarm）
 │   ├── build.mjs               # esbuild 单文件 HTML 构建脚本
 │   └── dist/                   # 预构建单文件 MCP App (workspace.html / auxpane.html)
 ├── rules/AGENTS.md             # Antigravity & Swarm 自动协作规则
